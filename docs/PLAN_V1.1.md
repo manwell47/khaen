@@ -75,11 +75,13 @@
 - [x] Alinear `LICENSE` y avisos de distribución con JUCE 8 (AGPLv3)
 - [x] Compilar la Release 1.1.0 sin dependencia de Visual C++ Redistributable, con suite completa y benchmark aislado en verde
 - [x] Validar con `pluginval` nivel 8+ sin errores ni warnings en hilo de audio
-- [ ] Pruebas manuales en Cubase (3 instancias, 48/96 kHz, automatización, guardar/reabrir, render offline, escucha crítica)
+- [x] Pruebas manuales en Cubase (3 instancias, 48/96 kHz, automatización, guardar/reabrir, render offline, escucha crítica)
 
-> **Estado de la Fase 4:** hecha toda la parte automatizable. Suite completa: 40/40 en verde.
+> **Estado de la Fase 4:** cerrada. Suite completa: 40/40 en verde.
 >
-> - **Pendiente:** solo las pruebas manuales en Cubase.
+> - Pruebas manuales en Cubase Pro: satisfactorias según el usuario. Con 3 instancias a 96 kHz no hubo pérdidas de audio.
+> - Exportación en tiempo real y offline (96 kHz, 9.3 s): misma duración, sin huecos ni clics detectados, y menos de 0.35 dB de diferencia por segundo. El rango exportado termina con notas sonando, así que esos archivos no sirven para comprobar las colas.
+> - **Sin comprobar a mano:** la sensibilidad a la velocity, por el teclado MPK del usuario. Solo la cubre el Test 24.
 > - `pluginval` 1.0.4: niveles 8 y 10 superados, con dos semillas cada uno. Omite el validador VST3 de Steinberg, que va aparte y no está configurado.
 > - La primera pasada encontró un fallo: los 7 interruptores (bypass, Sync, Ping-Pong, Freeze) conservaban valores intermedios del host, como 0.83, al restaurar un proyecto. Corregido con `SwitchParameter` y vigilado por el Test 19d.
 > - Licencia: GNU AGPL-3.0, con los avisos de JUCE, sus librerías internas y las fuentes Noto en `THIRD_PARTY_LICENSES.md`.
