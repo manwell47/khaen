@@ -287,7 +287,7 @@ Khaen/
 
 ## License
 
-Copyright (C) 2026 manwell47
+Copyright (C) 2026 Manuel Amigo
 
 Khaen is free software under the **GNU Affero General Public License, version 3** (AGPL-3.0). See [LICENSE](LICENSE).
 It comes with no warranty. The binaries link JUCE 8 under that same license, so anyone who distributes them, modified or
