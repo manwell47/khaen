@@ -19,8 +19,7 @@ void TapeDelay::prepare (double sampleRate, int /*blockSize*/)
 
 void TapeDelay::reset()
 {
-    if (!m_bufL.empty()) std::fill(m_bufL.begin(), m_bufL.end(), 0.f);
-    if (!m_bufR.empty()) std::fill(m_bufR.begin(), m_bufR.end(), 0.f);
+    m_filled = 0;
     m_writeL = m_writeR = 0;
     m_wowPhase = m_flutterPhase1 = m_flutterPhase2 = 0.f;
     m_fbDampL = m_fbDampR = 0.f;
@@ -43,6 +42,9 @@ float TapeDelay::readHermite (const std::vector<float>& buf,
 
     int   intDel = static_cast<int>(delaySamples);
     float frac   = delaySamples - static_cast<float>(intDel);
+
+    if (intDel + 2 > m_filled)
+        return 0.f;
 
     auto wrapIdx = [this](int idx) {
         int r = idx % m_bufSize;
@@ -96,6 +98,7 @@ void TapeDelay::process (juce::AudioBuffer<float>& buffer)
             m_writeL = (m_writeL + 1) % m_bufSize;
             m_writeR = (m_writeR + 1) % m_bufSize;
         }
+        m_filled = juce::jmin(m_bufSize, m_filled + numSamples);
         return;
     }
 
@@ -158,8 +161,9 @@ void TapeDelay::process (juce::AudioBuffer<float>& buffer)
         // 5. Write to delay buffer
         if (m_params.pingPong)
         {
-            m_bufL[static_cast<size_t>(m_writeL)] = dryL + fbR;
-            m_bufR[static_cast<size_t>(m_writeR)] = dryR + fbL;
+            // The input enters on the left only: fed to both sides, a mono source would never bounce
+            m_bufL[static_cast<size_t>(m_writeL)] = 0.5f * (dryL + dryR) + fbR;
+            m_bufR[static_cast<size_t>(m_writeR)] = fbL;
         }
         else
         {
@@ -169,6 +173,7 @@ void TapeDelay::process (juce::AudioBuffer<float>& buffer)
 
         m_writeL = (m_writeL + 1) % m_bufSize;
         m_writeR = (m_writeR + 1) % m_bufSize;
+        m_filled = juce::jmin(m_bufSize, m_filled + 1);
 
         // 6. Output parallel dry + wet mix (constant dry level)
         dataL[i] = dryL + wetL * wetGain;

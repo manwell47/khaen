@@ -5,6 +5,7 @@
 #include <atomic>
 #include <mutex>
 #include <unordered_map>
+#include "RealtimeParameterBridge.h"
 
 //==============================================================================
 /**
@@ -13,11 +14,15 @@
  * Designed for immediate plug-and-play with hardware MIDI USB controllers,
  * master keyboards, wind controllers (EWI) and standard MIDI CC gear.
  *
- * Thread-safe:
- *  - Real-time audio thread lookup is O(1) lock-free via atomic parameter pointers.
- *  - GUI / message thread handles interactive learning, context menus and persistence.
+ * Threads:
+ *  - The audio thread only calls handleMidiCC(). It uses atomics exclusively: no locks, no
+ *    allocations, no host notifications. Mapped values reach the DSP at once through the
+ *    RealtimeParameterBridge.
+ *  - A timer on the message thread then notifies the host and stores learned mappings.
+ *    The mutexes below are never touched by the audio thread.
  */
-class MidiCCManager : private juce::AsyncUpdater
+class MidiCCManager : private juce::AsyncUpdater,
+                      private juce::Timer
 {
 public:
     //==========================================================================
@@ -37,7 +42,7 @@ public:
     };
 
     //==========================================================================
-    MidiCCManager();
+    explicit MidiCCManager (RealtimeParameterBridge& bridge);
     ~MidiCCManager() override;
 
     void setAPVTS (juce::AudioProcessorValueTreeState* apvts);
@@ -49,10 +54,17 @@ public:
      */
     bool handleMidiCC (int channel, int ccNumber, float raw0To127Value) noexcept;
 
+    /**
+     * Message thread: moves everything the audio thread left pending (parameter changes and a
+     * learned controller) to its final place. The timer does it 60 times per second; call it
+     * directly when the result is needed right away, e.g. before saving the state.
+     */
+    void applyPendingChanges();
+
     // ── MIDI Learn Controls ──────────────────────────────────────────────────
     void startLearning (const juce::String& paramID);
     void stopLearning();
-    bool isLearning() const noexcept { return m_isLearning.load(std::memory_order_acquire); }
+    bool isLearning() const noexcept { return m_learningParam.load(std::memory_order_acquire) != nullptr; }
     bool isLearningParam (const juce::String& paramID) const;
     juce::String getLearningParamID() const;
 
@@ -83,9 +95,11 @@ public:
 
 private:
     void handleAsyncUpdate() override;
+    void timerCallback() override { applyPendingChanges(); }
     void rebuildFastLookupTable();
 
     //==========================================================================
+    RealtimeParameterBridge& m_bridge;
     juce::AudioProcessorValueTreeState* m_apvts = nullptr;
 
     mutable std::mutex m_mapMutex;
@@ -95,10 +109,9 @@ private:
     std::array<std::atomic<juce::RangedAudioParameter*>, 128> m_ccLookup {};
 
     // MIDI Learn state
-    std::atomic<bool> m_isLearning { false };
-    std::atomic<juce::RangedAudioParameter*> m_learningParam { nullptr };
-    std::atomic<int> m_learnedCC { -1 };
-    std::atomic<int> m_learnedChannel { 0 };
+    std::atomic<juce::RangedAudioParameter*> m_learningParam { nullptr }; // non-null while learning
+    std::atomic<int> m_learned { 0 };  // captured controller: (channel << 8) | cc | kLearnedFlag, 0 = none
+    static constexpr int kLearnedFlag = 1 << 16;
     mutable std::mutex m_learnMutex;
     juce::String m_learningParamID;
 

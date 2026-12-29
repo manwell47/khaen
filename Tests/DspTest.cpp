@@ -1,16 +1,127 @@
 #include <JuceHeader.h>
 #include "../Source/PluginProcessor.h"
-#include "../Source/PluginEditor.h"
+#include "TestSuites.h"
+#include <array>
 #include <iostream>
 #include <vector>
 #include <cmath>
 #include <cassert>
+#include <algorithm>
+#include <filesystem>
+#include <memory>
 
-int main()
+juce::File getTestOutputDir()
 {
-    juce::ScopedJuceInitialiser_GUI juceInit;
+    const auto dir = std::filesystem::temp_directory_path() / "khaen_tests";
+    std::filesystem::create_directories(dir);
+    return juce::File(juce::String::fromUTF8(dir.u8string().c_str()));
+}
 
-    std::cout << "=== Khaen DSP Physical Model, Tape Delay & Polyphony Verification Test ===" << std::endl;
+namespace
+{
+    constexpr float kMinAudibleDb = -60.0f;
+
+    struct ChordRender
+    {
+        bool  finite     = true;
+        float rmsDb      = -200.0f; // quietest channel, over the whole render
+        double maxBlockMs = 0.0;
+
+        bool audible() const { return rmsDb > kMinAudibleDb; }
+        bool hung()    const { return maxBlockMs > 2000.0; }
+        bool passed()  const { return finite && audible() && ! hung(); }
+    };
+
+    /** Loads a preset, prepares the processor and renders 250 ms of a held C3-G3-C4 chord. */
+    ChordRender renderPresetChord(KhaenAudioProcessor& proc, int preset, double sampleRate, int blockSize, int numChannels)
+    {
+        proc.setCurrentProgram(preset);
+        proc.prepareToPlay(sampleRate, blockSize);
+
+        juce::MidiBuffer midi;
+        for (int note : { 48, 55, 60 })
+            midi.addEvent(juce::MidiMessage::noteOn(1, note, (juce::uint8)100), 0);
+
+        const int numBlocks = std::max(10, static_cast<int>(std::ceil(0.25 * sampleRate / blockSize)));
+        std::vector<double> sumSquares(static_cast<size_t>(numChannels), 0.0);
+        juce::AudioBuffer<float> buffer(numChannels, blockSize);
+        ChordRender result;
+
+        for (int blk = 0; blk < numBlocks; ++blk)
+        {
+            buffer.clear();
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            proc.processBlock(buffer, midi);
+            result.maxBlockMs = std::max(result.maxBlockMs, juce::Time::getMillisecondCounterHiRes() - t0);
+            midi.clear();
+
+            for (int ch = 0; ch < numChannels; ++ch)
+            {
+                const float* d = buffer.getReadPointer(ch);
+                for (int i = 0; i < blockSize; ++i)
+                {
+                    if (! std::isfinite(d[i]))
+                        result.finite = false;
+                    sumSquares[static_cast<size_t>(ch)] += static_cast<double>(d[i]) * d[i];
+                }
+            }
+        }
+
+        if (result.finite)
+        {
+            const double quietest = *std::min_element(sumSquares.begin(), sumSquares.end());
+            const double rms = std::sqrt(quietest / (static_cast<double>(numBlocks) * blockSize));
+            result.rmsDb = static_cast<float>(juce::Decibels::gainToDecibels(rms, -200.0));
+        }
+        return result;
+    }
+
+    /**
+     * Tests 14b / 14c: renders every preset under many host configurations, either on a new
+     * instance each time or re-preparing the same one (which must never lose voices).
+     */
+    bool sweepHostConfigs(bool reuseInstance, int shard = 0, int numShards = 1)
+    {
+        std::cout << "\n--- Test 14b/14c: Host Configuration Robustness (44.1-192 kHz, blocks 64-2048, mono/stereo) ---" << std::endl;
+        int numRenders = 0, numNonFinite = 0, numHung = 0, numSilent = 0;
+        float quietestDb = 200.0f;
+
+        auto sharedProc = std::make_unique<KhaenAudioProcessor>();
+
+        for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 })
+            for (int bs : { 64, 512, 2048 })
+                for (int numCh : { 1, 2 })
+                    for (int preset = shard; preset < sharedProc->getNumPrograms(); preset += numShards)
+                    {
+                        std::unique_ptr<KhaenAudioProcessor> freshProc;
+                        if (! reuseInstance)
+                            freshProc = std::make_unique<KhaenAudioProcessor>();
+
+                        const auto r = renderPresetChord(reuseInstance ? *sharedProc : *freshProc, preset, sr, bs, numCh);
+                        ++numRenders;
+                        numNonFinite += r.finite ? 0 : 1;
+                        numHung      += r.hung() ? 1 : 0;
+                        numSilent    += r.audible() ? 0 : 1;
+                        quietestDb    = std::min(quietestDb, r.rmsDb);
+
+                        if (! r.passed() && numNonFinite + numHung + numSilent <= 3)
+                            std::cout << "  [FAIL] render #" << numRenders << " preset=" << preset << " sr=" << sr
+                                      << " block=" << bs << " ch=" << numCh << " | finite=" << (r.finite ? "yes" : "no")
+                                      << " rms=" << r.rmsDb << " dBFS maxBlock=" << r.maxBlockMs << " ms" << std::endl;
+                    }
+
+        const bool pass = numRenders > 0 && numNonFinite == 0 && numHung == 0 && numSilent == 0;
+        std::cout << "  " << (reuseInstance ? "14c same instance re-prepared: " : "14b fresh instance per render: ")
+                  << numRenders << " renders | silent (<= " << kMinAudibleDb << " dBFS): " << numSilent
+                  << " | non-finite: " << numNonFinite << " | hung: " << numHung
+                  << " | quietest: " << quietestDb << " dBFS " << (pass ? "[PASS]" : "[FAIL]") << std::endl;
+        return pass;
+    }
+}
+
+static int runCoreSuite()
+{
+    std::cout << "=== Khaen DSP, Tape Delay & Polyphony Verification Test ===" << std::endl;
 
     KhaenAudioProcessor processor;
     processor.prepareToPlay(44100.0, 512);
@@ -24,6 +135,9 @@ int main()
     processor.processBlock(buffer, midi);
     float initialRms = buffer.getRMSLevel(0, 0, 512);
     std::cout << "1. Initial Silence RMS: " << initialRms << std::endl;
+
+    // The level limits in this suite follow the Phase 1 gain staging: a single note is 0.58x the
+    // v1.0 level, and n notes together are scaled by a further 1/sqrt(n). Test 21 checks the calibration.
 
     // 2. Multi-Octave Pitch Range Test
     int testPitches[] = { 36, 48, 60, 69, 72, 84, 96 }; // C2 to C7
@@ -61,7 +175,7 @@ int main()
         }
 
         std::cout << "  Note " << pitchNames[p] << " -> Peak RMS: " << pitchPeakRms;
-        if (pitchPeakRms >= 0.05f && pitchPeakRms <= 0.65f)
+        if (pitchPeakRms >= 0.03f && pitchPeakRms <= 0.38f)
         {
             std::cout << " [PASS (Clean Headroom)]" << std::endl;
         }
@@ -156,17 +270,17 @@ int main()
         float rms = buffer.getRMSLevel(0, 0, 512);
         if (rms > chordMaxRms) chordMaxRms = rms;
 
-        for (int s = 0; s < 50; ++s)
-        {
-            float visSample = processor.getVisualizerSample();
-            if (std::abs(visSample) > 0.0001f)
+        // The waveform display gets exactly what has just come out
+        std::array<float, 512> shown {};
+        processor.copyRecentOutput(shown.data(), 512);
+        for (int s = 0; s < 512; ++s)
+            if (shown[static_cast<size_t>(s)] == buffer.getSample(0, s) && std::abs(buffer.getSample(0, s)) > 0.0001f)
                 nonZeroVisSamples++;
-        }
     }
 
-    std::cout << "  4-Note Chord Peak RMS: " << chordMaxRms << " (nominal headroom 0.20 - 1.00)" << std::endl;
-    std::cout << "  Visualizer RingBuffer Active Samples: " << nonZeroVisSamples << " (expect > 0)" << std::endl;
-    bool chordPass = (chordMaxRms >= 0.20f && chordMaxRms <= 1.00f);
+    std::cout << "  4-Note Chord Peak RMS: " << chordMaxRms << " (nominal headroom 0.05 - 0.50)" << std::endl;
+    std::cout << "  Samples on the waveform display: " << nonZeroVisSamples << " (expect > 0)" << std::endl;
+    bool chordPass = (chordMaxRms >= 0.05f && chordMaxRms <= 0.50f);
 
     // Release all chord notes
     midi.clear();
@@ -288,7 +402,7 @@ int main()
     }
     float bypassTailRms = buffer.getRMSLevel(0, 0, 512);
     std::cout << "  FX Bypass Active RMS: " << bypassActiveRms << " | Tail after 25 blocks: " << bypassTailRms << std::endl;
-    bool bypassPass = (bypassActiveRms > 0.08f && bypassTailRms < 0.005f);
+    bool bypassPass = (bypassActiveRms > 0.045f && bypassTailRms < 0.005f);
     std::cout << "  Bypass Zero-Tail Verification: " << (bypassPass ? "CLEAN BYPASS [PASS]" : "LEAKY TAIL [FAIL]") << std::endl;
 
     // Reset bypass params to OFF and mixes to zero
@@ -323,17 +437,14 @@ int main()
                        && getMusicalIntervalName(0.0f).contains("Unison"));
     std::cout << "  Harmonizer Interval Formats (+4st, +7st, +12st, +24st): " << (intervalsPass ? "EXACT [PASS]" : "ERROR [FAIL]") << std::endl;
 
-    // 7. Continuous Respiratory Engine & Auto-Riff Articulation Verification
-    std::cout << "\n--- Continuous Respiratory Engine & Auto-Riff Articulation Verification ---" << std::endl;
+    // 8. Breathing and re-articulation
+    std::cout << "\n--- Breathing and Re-articulation Verification ---" << std::endl;
     auto* breathSpeedParam = processor.getAPVTS().getParameter("breathSpeed");
     auto* suctionBiteParam = processor.getAPVTS().getParameter("suctionBite");
-    auto* autoRiffParam    = processor.getAPVTS().getParameter("autoInhaleRiff");
 
     if (breathSpeedParam) breathSpeedParam->setValueNotifyingHost(0.40f); // 1.2 Hz
     if (suctionBiteParam) suctionBiteParam->setValueNotifyingHost(0.65f); // 0.65 suction bite
 
-    // 8. Continuous Respiratory Engine & Auto-Riff Articulation Verification
-    std::cout << "\n--- Continuous Respiratory Engine & Auto-Riff Articulation Verification ---" << std::endl;
     midi.clear();
     midi.addEvent(juce::MidiMessage::noteOn(1, 60, (juce::uint8)100), 0);
     buffer.clear();
@@ -354,11 +465,11 @@ int main()
     processor.processBlock(buffer, midi);
     for (int b = 0; b < 15; ++b) { midi.clear(); buffer.clear(); processor.processBlock(buffer, midi); }
 
-    bool breathPass = (maxBreathRms > 0.08f);
+    bool breathPass = (maxBreathRms > 0.045f);
     std::cout << "  Continuous Respiratory Peak RMS: " << maxBreathRms << std::endl;
 
-    // 2-Octave Keyboard Block Bass Note Inhale / Suction Lock Test across multiple transpositions
-    std::cout << "\n--- Dynamic 2-Octave Keyboard Transposition Tests ---" << std::endl;
+    // The automatic drone locks the breath to suction, in every octave (Test 30 covers its rules)
+    std::cout << "\n--- Automatic Drone in Every Octave ---" << std::endl;
     bool bassSuctionPass = true;
 
     // 0. Solo note test: Verify pure EXHALE (BLOW) on solo melody notes
@@ -378,24 +489,25 @@ int main()
     int testBaseNotes[] = { 36, 48, 60, 72 }; // C2, C3, C4, C5
     for (int baseNote : testBaseNotes)
     {
-        // 1. Play Leftmost / Lower Octave key (e.g. baseNote) + Upper Octave key (baseNote + 14) -> Must lock into Inhale Suction Drone
+        // 1. An octave held for more than 150 ms must lock into the suction drone
         midi.clear();
         midi.addEvent(juce::MidiMessage::noteOn(1, baseNote, (juce::uint8)100), 0);
-        midi.addEvent(juce::MidiMessage::noteOn(1, baseNote + 14, (juce::uint8)100), 0);
+        midi.addEvent(juce::MidiMessage::noteOn(1, baseNote + 12, (juce::uint8)100), 0);
         buffer.clear();
         processor.processBlock(buffer, midi);
-        bool bassHeld = FreeReedModel::hasSustainedBassNote();
+        for (int b = 0; b < 15; ++b) { midi.clear(); buffer.clear(); processor.processBlock(buffer, midi); }
+        bool bassHeld = processor.isSustainedBassHeld();
 
         // 2. Release bass drone note while melody note is still held -> Must immediately release suction lock
         midi.clear();
         midi.addEvent(juce::MidiMessage::noteOff(1, baseNote), 0);
         buffer.clear();
         processor.processBlock(buffer, midi);
-        bool bassReleased = !FreeReedModel::hasSustainedBassNote();
+        bool bassReleased = !processor.isSustainedBassHeld();
 
         // 3. Release remaining note
         midi.clear();
-        midi.addEvent(juce::MidiMessage::noteOff(1, baseNote + 14), 0);
+        midi.addEvent(juce::MidiMessage::noteOff(1, baseNote + 12), 0);
         buffer.clear();
         processor.processBlock(buffer, midi);
         for (int b = 0; b < 10; ++b) { midi.clear(); buffer.clear(); processor.processBlock(buffer, midi); }
@@ -408,7 +520,7 @@ int main()
         if (!thisPass) bassSuctionPass = false;
     }
 
-    // Rapid Auto-Riff Articulation Strike Test
+    // Two quick strikes in a row
     midi.clear();
     midi.addEvent(juce::MidiMessage::noteOn(1, 72, (juce::uint8)100), 0);
     buffer.clear();
@@ -429,8 +541,8 @@ int main()
     buffer.clear();
     processor.processBlock(buffer, midi);
     for (int b = 0; b < 15; ++b) { midi.clear(); buffer.clear(); processor.processBlock(buffer, midi); }
-    std::cout << "  Auto-Riff Strike 1 RMS: " << strike1Rms << " | Strike 2 RMS: " << strike2Rms << std::endl;
-    bool autoRiffPass = (strike1Rms > 0.04f && strike2Rms > 0.04f);
+    std::cout << "  Strike 1 RMS: " << strike1Rms << " | Strike 2 RMS: " << strike2Rms << std::endl;
+    bool strikesPass = (strike1Rms > 0.04f && strike2Rms > 0.04f);
 
     // Video 0:09-0:27 Keyswitch Retriggering Verification
     std::cout << "\n--- Video 0:09-0:27 Keyswitch Retriggering Verification ---" << std::endl;
@@ -470,7 +582,7 @@ int main()
 
     std::cout << "  Sustained Chord RMS: " << chordSustainedRms << " | Exhale Pulse RMS: " << exhalePulseRms 
               << " | Inhale Pulse RMS: " << inhalePulseRms << std::endl;
-    bool keyswitchPass = (chordSustainedRms > 0.08f && exhalePulseRms > 0.15f && exhalePulseFired && inhalePulseFired);
+    bool keyswitchPass = (chordSustainedRms > 0.027f && exhalePulseRms > 0.05f && exhalePulseFired && inhalePulseFired);
     std::cout << "  Keyswitch Retrigger Result: " << (keyswitchPass ? "[PASS]" : "[FAIL]") << std::endl;
 
     // 9. Articulation Modes & Vocal Tract Verification
@@ -487,8 +599,8 @@ int main()
     processor.processBlock(buffer, midi);
     for (int b = 0; b < 20; ++b) { midi.clear(); buffer.clear(); processor.processBlock(buffer, midi); }
     float legatoSustainedRms = buffer.getRMSLevel(0, 0, 512);
-    if (legatoSustainedRms < 0.08f) artPass = false;
-    std::cout << "  Legato Sustained RMS (held key): " << legatoSustainedRms << " (expect > 0.08)" << std::endl;
+    if (legatoSustainedRms < 0.045f) artPass = false;
+    std::cout << "  Legato Sustained RMS (held key): " << legatoSustainedRms << " (expect > 0.045)" << std::endl;
 
     // Release note
     midi.clear();
@@ -504,7 +616,7 @@ int main()
     float staccatoAttackRms = buffer.getRMSLevel(0, 0, 512);
     for (int b = 0; b < 20; ++b) { midi.clear(); buffer.clear(); processor.processBlock(buffer, midi); }
     float staccatoHeldRms = buffer.getRMSLevel(0, 0, 512);
-    if (staccatoAttackRms < 0.05f || staccatoHeldRms > 0.01f) artPass = false;
+    if (staccatoAttackRms < 0.03f || staccatoHeldRms > 0.01f) artPass = false;
     std::cout << "  Staccato Attack RMS: " << staccatoAttackRms << " | Auto-Choke Held RMS: " << staccatoHeldRms << " (expect < 0.01)" << std::endl;
 
     // Test Slap Tongue (3): explosive burst then immediate decay to 0
@@ -516,7 +628,7 @@ int main()
     float slapAttackRms = buffer.getRMSLevel(0, 0, 512);
     for (int b = 0; b < 15; ++b) { midi.clear(); buffer.clear(); processor.processBlock(buffer, midi); }
     float slapHeldRms = buffer.getRMSLevel(0, 0, 512);
-    if (slapAttackRms < 0.05f || slapHeldRms > 0.01f) artPass = false;
+    if (slapAttackRms < 0.03f || slapHeldRms > 0.01f) artPass = false;
     std::cout << "  Slap Tongue Attack RMS: " << slapAttackRms << " | Auto-Choke Held RMS: " << slapHeldRms << " (expect < 0.01)" << std::endl;
 
     // Reset to Legato
@@ -538,6 +650,7 @@ int main()
     buffer.clear();
     processor.processBlock(buffer, midi);
 
+    midiMgr.applyPendingChanges(); // done by a timer when a message loop is running
     float airVal = *processor.getAPVTS().getRawParameterValue("macroAir");
     float expectedAir = 96.0f / 127.0f;
     bool airPass = std::abs(airVal - expectedAir) < 0.02f;
@@ -551,6 +664,7 @@ int main()
     buffer.clear();
     processor.processBlock(buffer, midi);
 
+    midiMgr.applyPendingChanges();
     float delMixVal = *processor.getAPVTS().getRawParameterValue("delayMix");
     bool delMixPass = std::abs(delMixVal - 1.0f) < 0.02f;
     std::cout << "  Standard CC 93 (Delay Send) -> delayMix value: " << delMixVal << " (expect 1.0): "
@@ -567,6 +681,7 @@ int main()
     buffer.clear();
     processor.processBlock(buffer, midi);
 
+    midiMgr.applyPendingChanges();
     int mappedCC = midiMgr.getCCForParam("reverbMix");
     float revMixVal = *processor.getAPVTS().getRawParameterValue("reverbMix");
     float expectedRev = 80.0f / 127.0f;
@@ -631,342 +746,63 @@ int main()
         intervalPass = false;
     }
 
-    // 13. Multi-Resolution FFT Spectral Analyzer & Logarithmic Bass Resolution Verification
-    std::cout << "\n--- Multi-Resolution FFT & CQT Spectral Analyzer Verification ---" << std::endl;
-    bool mrFftPass = true;
-    SpectralAnalyzer testAnalyzer;
-
-    // Test 13a: Synthesize pure 65.4 Hz sine wave (C2 bass note) for 8192 samples
-    const int kTestSamples = 8192;
-    std::vector<float> bassSine(kTestSamples);
-    for (int i = 0; i < kTestSamples; ++i)
-    {
-        float t = static_cast<float>(i) / 44100.0f;
-        bassSine[i] = 0.8f * std::sin(2.0f * juce::MathConstants<float>::pi * 65.4f * t);
-    }
-    const float* channelPtrs[1] = { bassSine.data() };
-    testAnalyzer.pushAudioBlock(channelPtrs, 1, kTestSamples);
-    testAnalyzer.processSpectralData(44100.0);
-
-    const auto& bassSpectrum = testAnalyzer.getCurrentSpectrum();
-    
-    // Find peak band index in bass spectrum
-    int bassPeakIdx = 0;
-    float bassPeakVal = 0.0f;
-    for (int b = 0; b < SpectralAnalyzer::kNumBands; ++b)
-    {
-        if (bassSpectrum[b] > bassPeakVal)
-        {
-            bassPeakVal = bassSpectrum[b];
-            bassPeakIdx = b;
-        }
-    }
-
-    // Band index corresponding to 65.4 Hz on [25 Hz .. 20000 Hz] log scale:
-    // norm = (log10(65.4) - log10(25)) / (log10(20000) - log10(25)) = (1.8156 - 1.3979) / 2.9031 = 0.4177 / 2.9031 = 0.1439
-    // expected band = 0.1439 * 127 = ~18
-    float logMin = std::log10(25.0f);
-    float logMax = std::log10(20000.0f);
-    float expectedNorm = (std::log10(65.4f) - logMin) / (logMax - logMin);
-    int expectedBand = static_cast<int>(std::round(expectedNorm * (SpectralAnalyzer::kNumBands - 1)));
-
-    std::cout << "  C2 (65.4 Hz) Bass Peak Band Index: " << bassPeakIdx << " (Expected ~" << expectedBand << ") | Peak Mag: " << bassPeakVal << std::endl;
-    if (std::abs(bassPeakIdx - expectedBand) > 2 || bassPeakVal < 0.6f)
-    {
-        std::cout << "  Low-Frequency Peak Detection: [FAIL]" << std::endl;
-        mrFftPass = false;
-    }
-    else
-    {
-        std::cout << "  Low-Frequency 8192-pt High-Resolution Peak Detection: [PASS]" << std::endl;
-    }
-
-    // Verify bass frequency is not flattened (adjacent distant bands should have significantly lower energy)
-    float distantBandVal = bassSpectrum[static_cast<size_t>(juce::jlimit(0, SpectralAnalyzer::kNumBands - 1, bassPeakIdx + 15))];
-    std::cout << "  Bass Non-Flattening Check (Peak vs +15 bands): " << bassPeakVal << " vs " << distantBandVal << std::endl;
-    if (distantBandVal > bassPeakVal * 0.45f)
-    {
-        std::cout << "  Bass Resolution Flatness Check: [FAIL]" << std::endl;
-        mrFftPass = false;
-    }
-    else
-    {
-        std::cout << "  Bass Resolution Non-Flattened Isolation: [PASS]" << std::endl;
-    }
-
-    // Test 13b: Crossover Continuity at 250 Hz
-    std::vector<float> xoverSine(kTestSamples);
-    for (int i = 0; i < kTestSamples; ++i)
-    {
-        float t = static_cast<float>(i) / 44100.0f;
-        xoverSine[i] = 0.8f * std::sin(2.0f * juce::MathConstants<float>::pi * 250.0f * t);
-    }
-    channelPtrs[0] = xoverSine.data();
-    testAnalyzer.pushAudioBlock(channelPtrs, 1, kTestSamples);
-    testAnalyzer.processSpectralData(44100.0);
-
-    const auto& xoverSpectrum = testAnalyzer.getCurrentSpectrum();
-    int xoverPeakIdx = 0;
-    float xoverPeakVal = 0.0f;
-    for (int b = 0; b < SpectralAnalyzer::kNumBands; ++b)
-    {
-        if (xoverSpectrum[b] > xoverPeakVal)
-        {
-            xoverPeakVal = xoverSpectrum[b];
-            xoverPeakIdx = b;
-        }
-    }
-    float expXoverNorm = (std::log10(250.0f) - logMin) / (logMax - logMin);
-    int expXoverBand = static_cast<int>(std::round(expXoverNorm * (SpectralAnalyzer::kNumBands - 1)));
-    std::cout << "  Crossover 250 Hz Peak Band Index: " << xoverPeakIdx << " (Expected ~" << expXoverBand << ") | Peak Mag: " << xoverPeakVal << std::endl;
-    if (std::abs(xoverPeakIdx - expXoverBand) > 2 || xoverPeakVal < 0.6f)
-    {
-        std::cout << "  Crossover Stitching Smoothness: [FAIL]" << std::endl;
-        mrFftPass = false;
-    }
-    else
-    {
-        std::cout << "  Crossover Stitching & Hermite Blending: [PASS]" << std::endl;
-    }
-
-    // Test 13c: 3D Waterfall History Retrieval
-    const auto& histFront = testAnalyzer.getHistorySlice(0);
-    const auto& histBack  = testAnalyzer.getHistorySlice(SpectralAnalyzer::kDepthSlices - 1);
-    std::cout << "  3D Waterfall Depth History Slices Available: [PASS]" << std::endl;
-
     //==========================================================================
-    // Test 14: Host configuration robustness
+    // Test 14: Factory programs and host configuration robustness
     // Real hosts call prepareToPlay() with very different sample rates, block
-    // sizes and channel counts (mono tracks included) and only start rendering
-    // when the first note arrives. Sweep those combinations over every preset
-    // and flag non-finite output or a block that never returns (hang).
+    // sizes and channel counts (mono tracks included), often several times on the
+    // same instance. Sweep those combinations over every factory preset and flag
+    // non-finite output, a block that never returns (hang) or silence.
     //==========================================================================
-    std::cout << "\n--- Host Configuration Robustness (44.1-192 kHz, blocks 64-2048, mono/stereo) ---" << std::endl;
-    bool hostConfigPass = true;
+    std::cout << "\n--- Test 14a: Factory Programs Exposed to the Host ---" << std::endl;
+    bool programsPass = true;
     {
-        const double sampleRates[]   = { 44100.0, 48000.0, 96000.0, 192000.0 };
-        const int    blockSizes[]    = { 64, 512, 2048 };
-        const int    channelCounts[] = { 1, 2 };
-        const int    numPresets      = processor.getNumPrograms();
+        KhaenAudioProcessor proc;
+        const auto presetNames = proc.getPresetManager().getPresetNames();
+        const int numPrograms = proc.getNumPrograms();
 
-        auto allSamplesFinite = [](const juce::AudioBuffer<float>& buf)
+        std::cout << "  getNumPrograms(): " << numPrograms << " (expect 10)" << std::endl;
+        programsPass = (numPrograms == 10 && presetNames.size() == numPrograms && proc.getCurrentProgram() == 0);
+
+        for (int i = 0; i < numPrograms; ++i)
         {
-            for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+            proc.setCurrentProgram(i);
+            const float bore = *proc.getAPVTS().getRawParameterValue("boreDiameter");
+            const float expectedBore = proc.getPresetManager().getPreset(i).physParams.boreDiameterMm;
+
+            const bool ok = proc.getCurrentProgram() == i
+                         && proc.getProgramName(i).isNotEmpty()
+                         && proc.getProgramName(i) == presetNames[i]
+                         && std::abs(bore - expectedBore) < 0.11f;
+            if (! ok)
             {
-                const float* d = buf.getReadPointer(ch);
-                for (int i = 0; i < buf.getNumSamples(); ++i)
-                    if (! std::isfinite(d[i]))
-                        return false;
-            }
-            return true;
-        };
-
-        for (double sr : sampleRates)
-        {
-            for (int bs : blockSizes)
-            {
-                for (int numCh : channelCounts)
-                {
-                    for (int preset = 0; preset < numPresets && hostConfigPass; ++preset)
-                    {
-                        processor.loadPreset(preset);
-                        processor.prepareToPlay(sr, bs);
-
-                        juce::MidiBuffer configMidi;
-                        configMidi.addEvent(juce::MidiMessage::noteOn(1, 48, (juce::uint8)100), 0);
-                        configMidi.addEvent(juce::MidiMessage::noteOn(1, 55, (juce::uint8)100), 0);
-                        configMidi.addEvent(juce::MidiMessage::noteOn(1, 60, (juce::uint8)100), 0);
-
-                        for (int blk = 0; blk < 10 && hostConfigPass; ++blk)
-                        {
-                            juce::AudioBuffer<float> configBuf(numCh, bs);
-                            configBuf.clear();
-
-                            const double t0 = juce::Time::getMillisecondCounterHiRes();
-                            processor.processBlock(configBuf, configMidi);
-                            const double elapsedMs = juce::Time::getMillisecondCounterHiRes() - t0;
-                            configMidi.clear();
-
-                            if (! allSamplesFinite(configBuf))
-                            {
-                                std::cout << "  [FAIL] non-finite output | sr=" << sr << " block=" << bs
-                                          << " ch=" << numCh << " preset=" << preset << std::endl;
-                                hostConfigPass = false;
-                            }
-                            else if (elapsedMs > 2000.0)
-                            {
-                                std::cout << "  [FAIL] block took " << elapsedMs << " ms (possible hang) | sr=" << sr
-                                          << " block=" << bs << " ch=" << numCh << " preset=" << preset << std::endl;
-                                hostConfigPass = false;
-                            }
-                        }
-                    }
-                }
+                std::cout << "  [FAIL] program " << i << " '" << proc.getProgramName(i) << "' not selected correctly" << std::endl;
+                programsPass = false;
             }
         }
 
-        std::cout << "  44.1-192 kHz / blocks 64-2048 / mono+stereo / all presets: "
-                  << (hostConfigPass ? "[PASS]" : "[FAIL]") << std::endl;
+        // Out-of-range requests must not change the current program
+        const int before = proc.getCurrentProgram();
+        proc.setCurrentProgram(-1);
+        proc.setCurrentProgram(numPrograms);
+        programsPass = programsPass && proc.getCurrentProgram() == before
+                    && proc.getProgramName(-1).isEmpty() && proc.getProgramName(numPrograms).isEmpty();
 
-        processor.loadPreset(0);
-        processor.prepareToPlay(44100.0, 512);
+        std::cout << "  Factory programs: " << (programsPass ? "[PASS]" : "[FAIL]") << std::endl;
     }
 
     bool allTestsPass = pitchRangePass && tuningPass && midiFired && chordPass && delayPass 
                         && nonZeroVisSamples > 0 && releasedRms < 0.005f && bypassPass && breathPass && bassSuctionPass 
-                        && autoRiffPass && reverbPresetsPass && keyswitchPass && artPass && midiCcPass && intervalPass && mrFftPass
-                        && hostConfigPass;
+                        && strikesPass && reverbPresetsPass && keyswitchPass && artPass && midiCcPass && intervalPass
+                        && programsPass;
 
     if (allTestsPass)
+        std::cout << "\n>>> ALL AUDIO, TAPE DELAY, BYPASS, BREATH & MIDI CC TESTS PASSED! <<<" << std::endl;
+    else
+        std::cout << "\n>>> SOME TESTS FAILED (see [FAIL] above) <<<" << std::endl;
+
+    // The demo render is always produced, so that it can be checked on failure too (UI renders: Test 41)
+    bool artifactsPass = true;
     {
-        std::cout << "\n>>> ALL AUDIO, TAPE DELAY, BYPASS, BREATH & MIDI CC TESTS PASSED! Generating UI snapshots with active signal... <<<" << std::endl;
-        
-        processor.loadPreset(0); // Classic Khaen
-        processor.prepareToPlay(44100.0, 512);
-
-        // Synthesize active harmonic audio signal with continuous breath & multi-pipe drone
-        juce::AudioBuffer<float> activeAudioBuf(2, 512);
-        juce::MidiBuffer activeMidiBuf;
-        activeMidiBuf.addEvent(juce::MidiMessage::noteOn(1, 69, (juce::uint8)115), 0); // A4 (440 Hz)
-        activeMidiBuf.addEvent(juce::MidiMessage::noteOn(1, 57, (juce::uint8)105), 0); // A3 Drone (220 Hz)
-        activeMidiBuf.addEvent(juce::MidiMessage::noteOn(1, 76, (juce::uint8)100), 0); // E5 (659 Hz)
-        activeMidiBuf.addEvent(juce::MidiMessage::controllerEvent(1, 1, 118), 0);     // Breath CC 1
-
-        for (int b = 0; b < 30; ++b)
-        {
-            activeAudioBuf.clear();
-            processor.processBlock(activeAudioBuf, activeMidiBuf);
-            activeMidiBuf.clear();
-        }
-
-        float outputRms = activeAudioBuf.getRMSLevel(0, 0, 512);
-        std::cout << "  Active Signal Synthesized -> Peak RMS: " << outputRms << std::endl;
-
-        std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
-        if (auto* khaenEditor = dynamic_cast<KhaenEditor*>(editor.get()))
-        {
-            khaenEditor->setSize(1280, 800);
-            khaenEditor->getWaveVisualizer().setDisplayBuffer(activeAudioBuf.getReadPointer(0), 512, std::max(outputRms * 1.6f, 0.72f));
-            khaenEditor->getMidiLed().setBrightness(1.0f);
-            
-            auto saveSnapshot = [&](int tabIdx, const juce::String& repoFilename, const juce::String& brainFilename)
-            {
-                khaenEditor->switchTab(tabIdx);
-
-                // Feed active audio to keep FFT spectrum fresh
-                for (int d = 0; d < 8; ++d)
-                {
-                    activeAudioBuf.clear();
-                    processor.processBlock(activeAudioBuf, activeMidiBuf);
-                    khaenEditor->getWaveVisualizer().updateDisplay();
-                }
-
-                khaenEditor->getWaveVisualizer().setDisplayBuffer(activeAudioBuf.getReadPointer(0), 512, std::max(outputRms * 1.6f, 0.72f));
-                khaenEditor->getMidiLed().setBrightness(1.0f);
-
-                juce::Image img(juce::Image::ARGB, 1280, 800, true);
-                {
-                    juce::Graphics g(img);
-                    khaenEditor->paintEntireComponent(g, true);
-                }
-
-                auto writePng = [&](const juce::File& f)
-                {
-                    f.getParentDirectory().createDirectory();
-                    if (f.existsAsFile()) f.deleteFile();
-                    juce::FileOutputStream stream(f);
-                    if (stream.openedOk())
-                    {
-                        juce::PNGImageFormat png;
-                        png.writeImageToStream(img, stream);
-                        stream.flush();
-                        std::cout << "Saved: " << f.getFullPathName() << std::endl;
-                    }
-                };
-
-                writePng(juce::File("c:/APPs/Khaen/" + repoFilename));
-                writePng(juce::File("C:/Users/manua/.gemini/antigravity-ide/brain/35c315d2-dcab-4834-810b-127c646f1f04/" + brainFilename));
-            };
-
-            // Save FX tabs
-            saveSnapshot(0, "khaen_vst_delay.png",        "media_ui_delay_tab.png");
-            saveSnapshot(1, "khaen_vst_harmonizer.png",   "media_ui_harm_tab.png");
-            saveSnapshot(2, "khaen_vst_crystallizer.png", "media_ui_crystal_tab.png");
-            saveSnapshot(3, "khaen_vst_reverb.png",       "media_ui_reverb_tab.png");
-
-            // Save all 4 Visualizer Modes
-            khaenEditor->switchTab(0);
-            
-            // Mode 1: 2D Modal Waterfall
-            khaenEditor->getWaveVisualizer().setVisualMode(WaveVisualizer::VisualMode::Modal2D);
-            saveSnapshot(0, "khaen_vst_2d_modal.png", "media_ui_2d_modal.png");
-            saveSnapshot(0, "khaen_vst_3d_modal.png", "media_ui_3d_modal.png");
-            saveSnapshot(0, "khaen_vst_gui.png",      "media_ui_gui_main.png");
-
-            // Mode 2: Aurora RTA
-            khaenEditor->getWaveVisualizer().setVisualMode(WaveVisualizer::VisualMode::AuroraRTA);
-            saveSnapshot(0, "khaen_vst_aurora_rta.png", "media_ui_aurora_rta.png");
-
-            // Mode 3: Aero-Vectorial Mode
-            khaenEditor->getWaveVisualizer().setVisualMode(WaveVisualizer::VisualMode::AeroVectorial);
-            saveSnapshot(0, "khaen_vst_aero_vectorial.png", "media_ui_aero_vectorial.png");
-
-            // Mode 4: Reed Matrix Mode
-            khaenEditor->getWaveVisualizer().setVisualMode(WaveVisualizer::VisualMode::ReedMatrix);
-            saveSnapshot(0, "khaen_vst_reed_matrix.png", "media_ui_reed_matrix.png");
-
-            // Restore default mode
-            khaenEditor->getWaveVisualizer().setVisualMode(WaveVisualizer::VisualMode::Modal2D);
-
-            // Open MIDI Mapping Matrix overlay & take snapshot
-            khaenEditor->toggleMidiMappingDialog();
-            {
-                juce::Image img(juce::Image::ARGB, 1280, 800, true);
-                {
-                    juce::Graphics g(img);
-                    khaenEditor->paintEntireComponent(g, true);
-                }
-                auto writePng = [&](const juce::File& f)
-                {
-                    if (f.existsAsFile()) f.deleteFile();
-                    juce::FileOutputStream stream(f);
-                    if (stream.openedOk())
-                    {
-                        juce::PNGImageFormat png;
-                        png.writeImageToStream(img, stream);
-                        std::cout << "Saved: " << f.getFullPathName() << std::endl;
-                    }
-                };
-                writePng(juce::File("c:/APPs/Khaen/khaen_vst_midimap.png"));
-                writePng(juce::File("C:/Users/manua/.gemini/antigravity-ide/brain/35c315d2-dcab-4834-810b-127c646f1f04/media_ui_midimap.png"));
-            }
-            khaenEditor->toggleMidiMappingDialog(); // close overlay
-
-            // Open Help Overlay Dialog & take snapshot
-            khaenEditor->toggleHelpDialog();
-            {
-                juce::Image img(juce::Image::ARGB, 1280, 800, true);
-                {
-                    juce::Graphics g(img);
-                    khaenEditor->paintEntireComponent(g, true);
-                }
-                auto writePng = [&](const juce::File& f)
-                {
-                    if (f.existsAsFile()) f.deleteFile();
-                    juce::FileOutputStream stream(f);
-                    if (stream.openedOk())
-                    {
-                        juce::PNGImageFormat png;
-                        png.writeImageToStream(img, stream);
-                        std::cout << "Saved: " << f.getFullPathName() << std::endl;
-                    }
-                };
-                writePng(juce::File("c:/APPs/Khaen/khaen_vst_help.png"));
-                writePng(juce::File("C:/Users/manua/.gemini/antigravity-ide/brain/35c315d2-dcab-4834-810b-127c646f1f04/media_ui_help.png"));
-            }
-            khaenEditor->toggleHelpDialog(); // close overlay
-        }
-
         // ── Render 7-second demonstration WAV imitating Video 0:09 to 0:27 with continuous keyswitch breath rhythm ──
         {
             std::cout << "\n--- Rendering Video 0:09-0:27 Breathing Riff Imitation Audio ---" << std::endl;
@@ -1052,8 +888,9 @@ int main()
                 currentSample += samplesThisBlock;
             }
 
-            juce::File wavFile("c:/APPs/Khaen/khaen_video_09_27_imitation.wav");
-            if (wavFile.existsAsFile()) wavFile.deleteFile();
+            const auto wavFile = getTestOutputDir().getChildFile("khaen_video_09_27_imitation.wav");
+            wavFile.deleteFile();
+            bool wavWritten = false;
 
             std::unique_ptr<juce::FileOutputStream> wavStream(wavFile.createOutputStream());
             if (wavStream != nullptr)
@@ -1064,18 +901,60 @@ int main()
                 if (writer != nullptr)
                 {
                     wavStream.release();
-                    writer->writeFromAudioSampleBuffer(renderBuffer, 0, totalSamples);
+                    wavWritten = writer->writeFromAudioSampleBuffer(renderBuffer, 0, totalSamples);
                     std::cout << "  Rendered video imitation audio: " << wavFile.getFullPathName() << std::endl;
                 }
             }
+            artifactsPass = wavWritten && artifactsPass;
         }
+    }
 
+    if (allTestsPass && artifactsPass)
+    {
         std::cout << "\n>>> ALL VERIFICATION TESTS COMPLETED SUCCESSFULLY! <<<" << std::endl;
         return 0;
     }
     else
     {
-        std::cerr << "\n>>> TEST FAILED! <<<" << std::endl;
+        std::cerr << "\n>>> TEST FAILED!" << (artifactsPass ? "" : " (could not write test artifacts)") << " <<<" << std::endl;
         return 1;
     }
+}
+
+/**
+ * With no arguments every suite runs in sequence. CTest passes one suite name per process
+ * so that they can run in parallel:
+ *   core | hosts-fresh [shard/count] | hosts-reused [shard/count] | phase1 [test name] |
+ *   phase2 [test name] | phase3 [test name] | benchmark
+ * Shards split the presets; every shard still goes through all the host configurations.
+ */
+int main (int argc, char* argv[])
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    const juce::String suite(argc > 1 ? argv[1] : "");
+    const juce::String only(argc > 2 ? argv[2] : "");
+    const bool all = suite.isEmpty();
+
+    if (! all && suite != "core" && suite != "hosts-fresh" && suite != "hosts-reused" && suite != "phase1" && suite != "phase2" && suite != "phase3" && suite != "benchmark")
+    {
+        std::cerr << "Unknown suite: " << suite << std::endl;
+        return 2;
+    }
+
+    const int numShards = only.containsChar('/') ? juce::jmax(1, only.fromFirstOccurrenceOf("/", false, false).getIntValue()) : 1;
+    const int shard     = only.containsChar('/') ? only.getIntValue() : 0;
+
+    bool pass = true;
+    if (all || suite == "core")         pass = runCoreSuite() == 0 && pass;
+    if (all || suite == "hosts-fresh")  pass = sweepHostConfigs(false, shard, numShards) && pass;
+    if (all || suite == "hosts-reused") pass = sweepHostConfigs(true, shard, numShards) && pass;
+    if (all || suite == "phase1")       pass = runPhase1Tests(only) && pass;
+
+    if (all || suite == "phase2")       pass = runPhase2Tests(only) && pass;
+    if (all || suite == "phase3")       pass = runPhase3Tests(only) && pass;
+    if (all || suite == "benchmark")    pass = runCpuBenchmark() && pass;
+
+    std::cout << (pass ? "\nSUITE PASSED" : "\nSUITE FAILED") << std::endl;
+    return pass ? 0 : 1;
 }

@@ -1,14 +1,18 @@
 #include "MidiCCManager.h"
 
 //==============================================================================
-MidiCCManager::MidiCCManager()
+MidiCCManager::MidiCCManager (RealtimeParameterBridge& bridge)
+    : m_bridge(bridge)
 {
     for (auto& slot : m_ccLookup)
         slot.store(nullptr, std::memory_order_relaxed);
+
+    startTimerHz(60);
 }
 
 MidiCCManager::~MidiCCManager()
 {
+    stopTimer();
     cancelPendingUpdate();
 }
 
@@ -26,78 +30,18 @@ bool MidiCCManager::handleMidiCC (int channel, int ccNumber, float raw0To127Valu
 
     const float normVal = juce::jlimit(0.0f, 1.0f, raw0To127Value / 127.0f);
 
-    // ── Check if currently learning a parameter ──────────────────────────────
-    if (m_isLearning.load(std::memory_order_acquire))
+    // ── MIDI Learn: this controller is the one being waited for ───────────────
+    if (auto* param = m_learningParam.exchange(nullptr, std::memory_order_acq_rel))
     {
-        auto* param = m_learningParam.load(std::memory_order_relaxed);
-        if (param != nullptr)
-        {
-            // End learning mode atomically
-            m_isLearning.store(false, std::memory_order_release);
-            m_learningParam.store(nullptr, std::memory_order_relaxed);
-
-            // Immediately set parameter value
-            param->setValueNotifyingHost(normVal);
-
-            // Try to immediately update mappings without blocking audio thread
-            std::unique_lock<std::mutex> lock(m_mapMutex, std::try_to_lock);
-            if (lock.owns_lock())
-            {
-                juce::String paramID;
-                {
-                    std::lock_guard<std::mutex> learnLock(m_learnMutex);
-                    paramID = m_learningParamID;
-                    m_learningParamID.clear();
-                }
-
-                if (paramID.isNotEmpty())
-                {
-                    for (auto it = m_mappings.begin(); it != m_mappings.end(); )
-                    {
-                        if (it->second.ccNumber == ccNumber)
-                            it = m_mappings.erase(it);
-                        else
-                            ++it;
-                    }
-                    m_mappings[paramID] = { paramID, ccNumber, channel };
-                }
-
-                // Update lookup table
-                std::array<juce::RangedAudioParameter*, 128> tempTable {};
-                tempTable.fill(nullptr);
-                if (m_apvts != nullptr)
-                {
-                    for (const auto& kv : m_mappings)
-                    {
-                        const auto& m = kv.second;
-                        if (m.ccNumber >= 0 && m.ccNumber < 128)
-                        {
-                            if (auto* p = m_apvts->getParameter(m.paramID))
-                                tempTable[m.ccNumber] = p;
-                        }
-                    }
-                }
-                for (int i = 0; i < 128; ++i)
-                    m_ccLookup[i].store(tempTable[i], std::memory_order_release);
-            }
-            else
-            {
-                // Fallback: defer to message thread
-                m_learnedCC.store(ccNumber, std::memory_order_relaxed);
-                m_learnedChannel.store(channel, std::memory_order_relaxed);
-            }
-
-            // Always trigger async update for UI listener notifications
-            triggerAsyncUpdate();
-            return true;
-        }
+        // Works from now on; applyPendingChanges() rebuilds the whole table afterwards
+        m_ccLookup[static_cast<size_t>(ccNumber)].store(param, std::memory_order_release);
+        m_learned.store((channel << 8) | ccNumber | kLearnedFlag, std::memory_order_release);
     }
 
     // ── Regular CC modulation lookup ─────────────────────────────────────────
-    auto* targetParam = m_ccLookup[ccNumber].load(std::memory_order_relaxed);
-    if (targetParam != nullptr)
+    if (auto* param = m_ccLookup[static_cast<size_t>(ccNumber)].load(std::memory_order_acquire))
     {
-        targetParam->setValueNotifyingHost(normVal);
+        m_bridge.setFromAudioThread(*param, normVal);
         return true;
     }
 
@@ -105,9 +49,33 @@ bool MidiCCManager::handleMidiCC (int channel, int ccNumber, float raw0To127Valu
 }
 
 //==============================================================================
+void MidiCCManager::applyPendingChanges()
+{
+    m_bridge.applyPending();
+
+    const int learned = m_learned.exchange(0, std::memory_order_acq_rel);
+    if (learned == 0)
+        return;
+
+    juce::String paramID;
+    {
+        std::lock_guard<std::mutex> lock(m_learnMutex);
+        std::swap(paramID, m_learningParamID);
+    }
+    if (paramID.isEmpty())
+        return;
+
+    setMapping(paramID, learned & 0xff, (learned & ~kLearnedFlag) >> 8);
+    m_listeners.call([&](Listener& l) {
+        l.midiLearnStateChanged(paramID, false);
+    });
+}
+
+//==============================================================================
 void MidiCCManager::startLearning (const juce::String& paramID)
 {
     if (m_apvts == nullptr) return;
+    applyPendingChanges(); // a controller captured just now belongs to the previous parameter
 
     auto* param = m_apvts->getParameter(paramID);
     if (param == nullptr) return;
@@ -118,7 +86,6 @@ void MidiCCManager::startLearning (const juce::String& paramID)
     }
 
     m_learningParam.store(param, std::memory_order_release);
-    m_isLearning.store(true, std::memory_order_release);
 
     m_listeners.call([&](Listener& l) {
         l.midiLearnStateChanged(paramID, true);
@@ -127,15 +94,15 @@ void MidiCCManager::startLearning (const juce::String& paramID)
 
 void MidiCCManager::stopLearning()
 {
+    m_learningParam.store(nullptr, std::memory_order_release);
+    applyPendingChanges(); // keep a controller that was captured just before stopping
+
     juce::String prevParamID;
     {
         std::lock_guard<std::mutex> lock(m_learnMutex);
         prevParamID = m_learningParamID;
         m_learningParamID.clear();
     }
-
-    m_learningParam.store(nullptr, std::memory_order_release);
-    m_isLearning.store(false, std::memory_order_release);
 
     if (prevParamID.isNotEmpty())
     {
@@ -378,40 +345,6 @@ void MidiCCManager::removeListener (Listener* listener)
 
 void MidiCCManager::handleAsyncUpdate()
 {
-    int learnedCC = m_learnedCC.exchange(-1, std::memory_order_relaxed);
-    if (learnedCC >= 0 && learnedCC <= 127)
-    {
-        juce::String paramID;
-        {
-            std::lock_guard<std::mutex> lock(m_learnMutex);
-            paramID = m_learningParamID;
-            m_learningParamID.clear();
-        }
-
-        if (paramID.isNotEmpty())
-        {
-            int ch = m_learnedChannel.load(std::memory_order_relaxed);
-            std::lock_guard<std::mutex> lock(m_mapMutex);
-            for (auto it = m_mappings.begin(); it != m_mappings.end(); )
-            {
-                if (it->second.ccNumber == learnedCC)
-                    it = m_mappings.erase(it);
-                else
-                    ++it;
-            }
-            m_mappings[paramID] = { paramID, learnedCC, ch };
-        }
-
-        rebuildFastLookupTable();
-
-        if (paramID.isNotEmpty())
-        {
-            m_listeners.call([&](Listener& l) {
-                l.midiLearnStateChanged(paramID, false);
-            });
-        }
-    }
-
     m_listeners.call([](Listener& l) {
         l.midiMappingsChanged();
     });

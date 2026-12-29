@@ -1,11 +1,19 @@
 cmake_minimum_required(VERSION 3.22)
-project(Khaen VERSION 1.0.1 LANGUAGES CXX)
+
+# Link the MSVC runtime statically in every distributable configuration, so the
+# plugin does not need the Visual C++ Redistributable on the target machine.
+# Must be set before any target (JUCE included) is created. Ignored by other compilers.
+if(NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "$<IF:$<CONFIG:Debug>,MultiThreadedDebugDLL,MultiThreaded>")
+endif()
+
+project(Khaen VERSION 1.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(MSVC)
-    add_compile_options(/FS)
+    add_compile_options(/FS /utf-8)
 endif()
 
 # ─── Fetch JUCE 8 ──────────────────────────────────────────────────────────────
@@ -37,9 +45,17 @@ juce_add_plugin(Khaen
     AU_MAIN_TYPE                "kAudioUnitType_MusicDevice"
     COPY_PLUGIN_AFTER_BUILD     FALSE
     VST3_CAN_REPLACE_VST2       FALSE
-    DESCRIPTION                 "Khaen — Free Reed Physical Model Synthesizer"
+    DESCRIPTION                 "Khaen — Free Reed Additive Synthesizer"
     HARDENED_RUNTIME_ENABLED    TRUE
 )
+
+# JUCE writes the Windows version resource only if the file is missing, so in an existing build
+# folder the binaries would keep the old number after a version change. Delete it to have it rewritten.
+if(WIN32 AND NOT "${KHAEN_RESOURCE_VERSION}" STREQUAL "${PROJECT_VERSION}")
+    get_target_property(khaen_generated_dir Khaen JUCE_GENERATED_SOURCES_DIRECTORY)
+    file(REMOVE "${khaen_generated_dir}/Khaen_resources.rc")
+    set(KHAEN_RESOURCE_VERSION "${PROJECT_VERSION}" CACHE INTERNAL "Version in Khaen_resources.rc")
+endif()
 
 # Generate JuceHeader.h for legacy includes
 juce_generate_juce_header(Khaen)
@@ -52,11 +68,23 @@ target_sources(Khaen PRIVATE
     Source/PluginEditor.h
     
     # UI
-    Source/UI/CustomKnob.cpp
-    Source/UI/CustomKnob.h
-    Source/UI/WaveVisualizer.cpp
-    Source/UI/WaveVisualizer.h
-    Source/UI/MidiLed.h
+    Source/UI/KhaenTheme.h
+    Source/UI/KhaenLookAndFeel.cpp
+    Source/UI/KhaenLookAndFeel.h
+    Source/UI/UiContext.h
+    Source/UI/KhaenKnob.cpp
+    Source/UI/KhaenKnob.h
+    Source/UI/SegmentedChoice.h
+    Source/UI/ParameterControls.h
+    Source/UI/Meters.h
+    Source/UI/HeaderBar.cpp
+    Source/UI/HeaderBar.h
+    Source/UI/ReedPanel.cpp
+    Source/UI/ReedPanel.h
+    Source/UI/PipeVisualizer.cpp
+    Source/UI/PipeVisualizer.h
+    Source/UI/FxPanel.cpp
+    Source/UI/FxPanel.h
     Source/UI/MidiMappingDialog.cpp
     Source/UI/MidiMappingDialog.h
     Source/UI/HelpDialog.cpp
@@ -65,6 +93,7 @@ target_sources(Khaen PRIVATE
     # MIDI & Hardware Mapping
     Source/MIDI/MidiCCManager.cpp
     Source/MIDI/MidiCCManager.h
+    Source/MIDI/RealtimeParameterBridge.h
 
     # DSP Engine
     Source/DSP/FreeReedModel.cpp
@@ -73,6 +102,7 @@ target_sources(Khaen PRIVATE
     Source/DSP/KhaenVoice.h
     Source/DSP/KhaenSynthesiser.cpp
     Source/DSP/KhaenSynthesiser.h
+    Source/DSP/OutputLimiter.h
 
     # FX Chain
     Source/FX/TapeDelay.cpp
@@ -112,7 +142,8 @@ option(KHAEN_NATIVE_OPT
     "Generate host-CPU-specific code (AVX2 / -march=native). Local builds only, NEVER for release." OFF)
 
 if(MSVC)
-    target_compile_options(Khaen PRIVATE /O2 /Oi /Ot /fp:fast)
+    # Not in Debug: with Ninja, /O2 clashes with the default /RTC1 (error D8016)
+    target_compile_options(Khaen PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/O2;/Oi;/Ot>" /fp:fast)
     if(KHAEN_NATIVE_OPT)
         target_compile_options(Khaen PRIVATE /arch:AVX2)
         message(STATUS "   WARNING: KHAEN_NATIVE_OPT=ON -> /arch:AVX2 (runs only on AVX2 CPUs)")
@@ -138,7 +169,10 @@ target_include_directories(Khaen PRIVATE
 # ─── Binary Assets ─────────────────────────────────────────────────────────────
 juce_add_binary_data(KhaenBinaryData
     SOURCES
-        "Breath of Laos.png"
+        Assets/Fonts/NotoSans-Regular.ttf
+        Assets/Fonts/NotoSans-Bold.ttf
+        Assets/Fonts/NotoSansLao-Bold.ttf
+        Assets/Fonts/OFL.txt
 )
 
 # ─── Link JUCE Modules ─────────────────────────────────────────────────────────
@@ -179,6 +213,11 @@ juce_add_console_app(KhaenDspTest
 juce_generate_juce_header(KhaenDspTest)
 target_sources(KhaenDspTest PRIVATE
     Tests/DspTest.cpp
+    Tests/Phase1Test.cpp
+    Tests/Phase2Test.cpp
+    Tests/Phase3Test.cpp
+    Tests/CpuBenchmark.cpp
+    Tests/RealtimeAudit.cpp
 )
 if(MSVC)
     target_compile_options(KhaenDspTest PRIVATE /FS)
@@ -208,10 +247,44 @@ target_link_libraries(KhaenDspTest PRIVATE
     juce::juce_gui_extra
 )
 
+enable_testing()
+# Independent suites, one process each, so that CTest can run them in parallel.
+# Only Khaen.benchmark measures CPU time: RUN_SERIAL keeps every other test out of its way.
+add_test(NAME Khaen.core         COMMAND KhaenDspTest core)
+set(KHAEN_TESTS Khaen.core)
+foreach(suite hosts-fresh hosts-reused)
+    foreach(shard RANGE 4)
+        add_test(NAME Khaen.${suite}.${shard} COMMAND KhaenDspTest ${suite} ${shard}/5)
+        list(APPEND KHAEN_TESTS Khaen.${suite}.${shard})
+    endforeach()
+endforeach()
+foreach(name hanging stealing isolation editor presets pitchbend expression gain realtime)
+    add_test(NAME Khaen.phase1.${name} COMMAND KhaenDspTest phase1 ${name})
+    list(APPEND KHAEN_TESTS Khaen.phase1.${name})
+endforeach()
+foreach(name velocity saturation controls sweep reverse pitchfeedback tempo drone wax)
+    add_test(NAME Khaen.phase2.${name} COMMAND KhaenDspTest phase2 ${name})
+    list(APPEND KHAEN_TESTS Khaen.phase2.${name})
+endforeach()
+foreach(name lifecycle controls knobs layout sync midilearn meters fonts renders)
+    add_test(NAME Khaen.phase3.${name} COMMAND KhaenDspTest phase3 ${name})
+    list(APPEND KHAEN_TESTS Khaen.phase3.${name})
+endforeach()
+if(WIN32)
+    add_test(NAME Khaen.version COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+        -File "${CMAKE_CURRENT_SOURCE_DIR}/Tests/CheckVersion.ps1"
+        ${PROJECT_VERSION} "$<TARGET_FILE:Khaen_VST3>" "$<TARGET_FILE:Khaen_Standalone>")
+    list(APPEND KHAEN_TESTS Khaen.version)
+endif()
+add_test(NAME Khaen.benchmark COMMAND KhaenDspTest benchmark)
+list(APPEND KHAEN_TESTS Khaen.benchmark)
+set_tests_properties(${KHAEN_TESTS} PROPERTIES TIMEOUT 300)
+set_tests_properties(Khaen.benchmark PROPERTIES RUN_SERIAL TRUE)
+
 # ─── Build summary ────────────────────────────────────────────────────────────
 message(STATUS "")
 message(STATUS "🎋 Khaen VST3 ${PROJECT_VERSION} — Build Configuration")
-message(STATUS "   Build Type : ${CMAKE_BUILD_TYPE}")
+message(STATUS "   Generator  : ${CMAKE_GENERATOR}")
 message(STATUS "   C++ Std    : ${CMAKE_CXX_STANDARD}")
 message(STATUS "   Formats    : VST3, AU (macOS), Standalone")
 message(STATUS "")

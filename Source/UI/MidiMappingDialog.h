@@ -1,83 +1,36 @@
 #pragma once
-#include <juce_gui_basics/juce_gui_basics.h>
+#include "KhaenTheme.h"
 #include "../MIDI/MidiCCManager.h"
 #include <vector>
 
 //==============================================================================
-/**
- * MidiMappingDialog — Visual MIDI CC Mapping Matrix Overlay
- *
- * Provides a luxury modal interface to inspect, MIDI-learn, clear,
- * and manage standard MIDI CC mappings for all synth parameters.
- */
+/** Overlay that lists every parameter with its MIDI controller, and lets the user learn, remove and store them. */
 class MidiMappingDialog : public juce::Component,
-                          public MidiCCManager::Listener
+                          private MidiCCManager::Listener
 {
 public:
-    explicit MidiMappingDialog (MidiCCManager& midiCCManager);
+    MidiMappingDialog (MidiCCManager& midi, juce::AudioProcessorValueTreeState& apvts);
     ~MidiMappingDialog() override;
 
-    void paint (juce::Graphics& g) override;
+    std::function<void()> onClose;
+
+    void paint (juce::Graphics&) override;
     void resized() override;
-
-    void setCloseCallback (std::function<void()> cb) { m_closeCallback = std::move(cb); }
-
-    // MidiCCManager::Listener overrides
-    void midiMappingsChanged() override;
-    void midiLearnStateChanged (const juce::String& paramID, bool isLearning) override;
+    void mouseDown (const juce::MouseEvent&) override; // a click outside the card closes it
 
 private:
-    struct ParamItem
-    {
-        juce::String category;
-        juce::String paramID;
-        juce::String displayName;
-    };
+    class Row;
 
-    class RowComponent : public juce::Component
-    {
-    public:
-        RowComponent (MidiMappingDialog& owner, const ParamItem& item);
-        void paint (juce::Graphics& g) override;
-        void resized() override;
-        void updateState();
+    void midiMappingsChanged() override;
+    void midiLearnStateChanged (const juce::String&, bool) override { midiMappingsChanged(); }
 
-        const ParamItem item;
+    juce::Rectangle<int> getCard() const { return getLocalBounds().withSizeKeepingCentre(520, 500); }
 
-    private:
-        MidiMappingDialog& m_owner;
-        juce::TextButton m_learnBtn { "LEARN" };
-        juce::TextButton m_clearBtn { "CLEAR" };
-    };
-
-    class ListContentComponent : public juce::Component
-    {
-    public:
-        ListContentComponent (MidiMappingDialog& owner, const std::vector<ParamItem>& items);
-        void resized() override;
-        void updateAllRows();
-
-        std::vector<std::unique_ptr<RowComponent>> rows;
-    };
-
-    void buildParameterList();
-    void applyRowStyling();
-
-    //==========================================================================
-    MidiCCManager& m_midiCCManager;
-    std::function<void()> m_closeCallback;
-
-    std::vector<ParamItem> m_paramItems;
-
-    juce::Label      m_titleLabel;
-    juce::TextButton m_closeBtn       { "X" };
-    juce::TextButton m_stdMidiBtn     { "Standard CC" };
-    juce::TextButton m_clearAllBtn    { "Clear All" };
-    juce::TextButton m_saveDefaultBtn { "Save Default" };
-    juce::TextButton m_loadDefaultBtn { "Load Default" };
-
+    MidiCCManager& m_midi;
+    juce::TextButton m_standard { "Standard CCs" }, m_clearAll { "Remove all" }, m_save { "Save as default" }, m_load { "Load default" }, m_close { "X" };
     juce::Viewport m_viewport;
-    std::unique_ptr<ListContentComponent> m_content;
+    juce::Component m_list;
+    std::vector<std::unique_ptr<Row>> m_rows;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MidiMappingDialog)
 };

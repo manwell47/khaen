@@ -1,83 +1,189 @@
 #include "FreeReedModel.h"
 
-//==============================================================================
-FreeReedModel::FreeReedModel()
+namespace
 {
-    reset();
+    constexpr float kPi    = juce::MathConstants<float>::pi;
+    constexpr float kTwoPi = juce::MathConstants<float>::twoPi;
+
+    constexpr float kOutputGain = 0.2024f; // level of one voice
+
+    // Frequencies of the two inharmonic reed modes, relative to the fundamental
+    constexpr float kModeRatio1 = 6.27f, kModeRatio2 = 17.5f;
+
+    /** Sine and cosine of a phase in turns [0..1), from the half angle. Error below 1e-5. */
+    inline void sinCosTurns (float turns, float& sine, float& cosine) noexcept
+    {
+        const float x  = (turns - 0.5f) * kPi; // [-pi/2 .. pi/2]
+        const float x2 = x * x;
+        const float s = x * (1.f + x2 * (-1.f / 6.f + x2 * (1.f / 120.f + x2 * (-1.f / 5040.f + x2 * (1.f / 362880.f)))));
+        const float c = 1.f + x2 * (-0.5f + x2 * (1.f / 24.f + x2 * (-1.f / 720.f + x2 * (1.f / 40320.f - x2 * (1.f / 3628800.f)))));
+        sine   = -2.f * s * c;
+        cosine = 2.f * s * s - 1.f;
+    }
+
+    inline float sinTurns (float turns) noexcept
+    {
+        float s, c;
+        sinCosTurns(turns, s, c);
+        return s;
+    }
+
+    /** Fractional part of a positive number. */
+    inline float wrapTurns (float x) noexcept { return x - static_cast<float>(static_cast<int>(x)); }
+
+    /** 1 well below the band limit, falling to 0 at the limit itself over `width` Hz. */
+    inline float bandTaper (float hz, float limitHz, float width) noexcept
+    {
+        return juce::jlimit(0.f, 1.f, (limitHz - hz) / width);
+    }
+
+    /**
+     * Air flow through the reed slit. The opening narrows with the swing of the reed, and the
+     * breath pressure drives the flow into an asymmetric soft clipper: one half of the cycle
+     * saturates before the other, more so when overblowing.
+     */
+    inline float aerodynamicSaturation (float reed, float pressure, float inhaleDrive) noexcept
+    {
+        const float flow      = reed / (1.f + 0.18f * reed * reed);
+        const float p         = std::min(pressure, 1.4f);
+        const float drive     = 0.85f + 0.80f * p + inhaleDrive;
+        const float asymmetry = 0.06f + 0.16f * p;
+        const float x  = std::max(-3.f, std::min(3.f, drive * flow + asymmetry * (flow * flow - 0.4f)));
+        const float x2 = x * x;
+        return x * (27.f + x2) / (27.f + 9.f * x2); // close to tanh(x)
+    }
 }
 
 //==============================================================================
+void FreeReedModel::Biquad::setupPeak (float freqHz, float q, float gainDb, float sampleRate) noexcept
+{
+    freqHz = juce::jlimit(20.f, sampleRate * 0.45f, freqHz);
+    q = std::max(0.1f, q);
+
+    const float A     = std::pow(10.f, gainDb / 40.f);
+    const float w0    = kTwoPi * freqHz / sampleRate;
+    const float alpha = std::sin(w0) / (2.f * q);
+    const float cosw0 = std::cos(w0);
+    const float norm  = 1.f / (1.f + alpha / A);
+
+    b0 = (1.f + alpha * A) * norm;
+    b1 = -2.f * cosw0 * norm;
+    b2 = (1.f - alpha * A) * norm;
+    a1 = b1;
+    a2 = (1.f - alpha / A) * norm;
+}
+
+void FreeReedModel::Biquad::setupBandpass (float centerHz, float q, float sampleRate) noexcept
+{
+    centerHz = juce::jlimit(50.f, sampleRate * 0.45f, centerHz);
+    q = std::max(0.1f, q);
+
+    const float w0    = kTwoPi * centerHz / sampleRate;
+    const float alpha = std::sin(w0) / (2.f * q);
+    const float norm  = 1.f / (1.f + alpha);
+
+    b0 = alpha * norm;
+    b1 = 0.f;
+    b2 = -b0;
+    a1 = -2.f * std::cos(w0) * norm;
+    a2 = (1.f - alpha) * norm;
+}
+
+//==============================================================================
+FreeReedModel::FreeReedModel (BreathState& breath)
+    : m_breath(breath)
+{
+    for (int i = 0; i < kMaxHarmonics; ++i)
+    {
+        const float offset = 0.035f * std::sin(0.5f * static_cast<float>(i + 1));
+        m_offsetCos[static_cast<size_t>(i)] = std::cos(offset);
+        m_offsetSin[static_cast<size_t>(i)] = std::sin(offset);
+    }
+    prepare(44100.0, 0);
+}
+
 void FreeReedModel::prepare (double sampleRate, int /*blockSize*/)
 {
     m_sampleRate = static_cast<float>(sampleRate > 0.0 ? sampleRate : 44100.0);
 
-    // Silky natural attack (~20ms acoustic fade-in) and natural smooth release (~100ms)
-    m_attackRate         = 1.0f / std::max(1.f, 0.020f * m_sampleRate);
-    m_releaseRate        = 1.0f / std::max(1.f, 0.100f * m_sampleRate);
-    m_suctionDecayRate   = 1.0f / std::max(1.f, 0.022f * m_sampleRate); // 22ms suction transient scoop
-    m_mechanicalPopDecay = 1.0f / std::max(1.f, 0.014f * m_sampleRate); // ~14ms mechanical bamboo/reed pop
+    m_pressureCoeff     = onePole(0.015f);
+    m_jitterCoeff       = onePole(0.018f);
+    m_shimmerCoeff      = onePole(0.010f);
+    m_breathJitterCoeff = onePole(0.030f);
+    m_glideCoeff        = 1.f - std::pow(1.f - onePole(0.02f), static_cast<float>(kControlInterval));
+    m_slapDecay         = 1.f - onePole(0.030f);
+    m_dipDecay          = 1.f - onePole(0.015f);
+    m_dcPole            = 1.f - onePole(0.005f);
 
-    m_chiffFilter.setup(3600.f, 2.2f, m_sampleRate);
-    m_formantVocalTract.setup(850.f, 2.5f, 4.0f, m_sampleRate);
-    updateFormants();
+    m_formantsDirty = true;
     reset();
 }
 
 //==============================================================================
 void FreeReedModel::reset()
 {
-    m_dcBlocker.reset();
-    m_formantChest.reset();
-    m_formantPipe.reset();
-    m_formantReed.reset();
-    m_formantVocalTract.reset();
-    m_sympatheticTao.reset();
-    m_chiffFilter.reset();
+    for (auto* f : { &m_formantChest, &m_formantBody, &m_formantPipe, &m_formantReed, &m_formantVocalTract, &m_chiffFilter })
+        f->reset();
+    m_dcX1 = m_dcY1 = 0.f;
 
-    m_phase             = 0.f;
-    m_phaseIncrement    = 0.f;
-    m_breathLfoPhase    = 0.f;
-    m_breathJitter      = 0.f;
     m_active            = false;
     m_releasing         = false;
     m_amplitude         = 0.f;
-    m_pressureSmooth    = 0.f;
+    m_pressure          = 0.f;
     m_targetPressure    = 0.7f;
     m_baseMidiNote      = 60.f;
-    m_lastMidiNote      = -1.f;
+
+    m_respiratoryPhase  = 0.f;
     m_inhaleBlend       = 0.f;
     m_suctionTransient  = 0.f;
-    m_formantUpdateCounter = 0;
+    m_vibratoPhase      = 0.f;
 
-    m_tongueContactTimer       = 0.f;
-    m_articulationTimer        = -1.f;
-    m_articulationTotalSamples = 0.f;
-    m_portatoDip               = 0.f;
-    m_effectiveDamping         = 1.0f;
-    m_effectiveStiffness       = 1.0f;
-    m_slapPrePressure          = 0.f;
-    m_tongueForce              = 0.f;
+    m_chokeCountdown    = -1;
+    m_slapPressure      = 0.f;
+    m_portatoDip        = 0.f;
+    m_popLevel          = 0.f;
+    m_popPhase1         = m_popPhase2 = 0.f;
 
-    m_mechanicalPopLevel = 0.f;
-    m_mechanicalPopPhase = 0.f;
-    m_jitterFiltered     = 0.f;
-    m_shimmerFiltered    = 1.f;
-    m_reedEigenPhase1    = 0.f;
-    m_reedEigenPhase2    = 0.f;
+    m_phase = m_modePhase1 = m_modePhase2 = 0.f;
+    m_harmonics.fill({});
+    m_numHarmonics      = 0;
+    m_controlPos        = 0;
+    m_firstControl      = true;
 
     m_noiseB0 = m_noiseB1 = m_noiseB2 = 0.f;
+    m_jitter            = 0.f;
+    m_shimmer           = 1.f;
+    m_breathJitter      = 0.f;
 }
 
 //==============================================================================
 void FreeReedModel::setParameters (const Parameters& p)
 {
+    if (p == m_params)
+        return;
+
     m_params = p;
-    updateFormants();
+    m_formantsDirty       = true;
+    m_velocityTablesDirty = true;
+}
+
+int FreeReedModel::countHarmonics (float f0, float sampleRate) noexcept
+{
+    const float limit = kBandLimit * sampleRate;
+    int n = std::min(kMaxHarmonics, static_cast<int>(limit / f0));
+    while (n > 0 && static_cast<float>(n) * f0 >= limit)
+        --n;
+    return n;
 }
 
 //==============================================================================
 void FreeReedModel::updateFormants()
 {
+    m_formantsDirty = false;
+    m_formantFreq   = m_reedFreq;
+    m_formantBlend  = m_inhaleBlend;
+    m_formantLip    = m_lipControl;
+
     // Continuous dynamic blend: 0.0 = pure Exhale, 1.0 = pure Inhale
     float wInhale = m_inhaleBlend;
     float wExhale = 1.0f - wInhale;
@@ -137,6 +243,13 @@ void FreeReedModel::updateFormants()
     float boreShift = (m_params.boreDiameterMm - 14.f) * 16.f;
     fPipeHz = std::max(200.f, fPipeHz - boreShift);
 
+    // A tube loses 1 - r at each reflection, so its resonance builds up as 1 / (1 - r).
+    // 1.0 at the reference value of 0.97
+    const float reflection = juce::jlimit(0.80f, 0.999f, m_params.boreReflection);
+    const float resonance  = std::log(1.f - reflection) / std::log(1.f - 0.97f);
+    gainPipe *= resonance;
+    qPipe    *= 0.6f + 0.4f * resonance;
+
     // For lower notes (e.g. C2 = 65 Hz), scale pipe formant organically so it strictly harmonizes
     if (m_reedFreq > 20.f && m_reedFreq < 260.f)
     {
@@ -145,509 +258,372 @@ void FreeReedModel::updateFormants()
         fPipeHz = (1.0f - blend) * fPipeHz + blend * targetHarmonic;
     }
 
-    m_formantChest.setup(fChestHz, qChest, gainChest, m_sampleRate);
-    m_formantPipe.setup(fPipeHz,   qPipe,  gainPipe,  m_sampleRate);
-    m_formantReed.setup(fReedHz,   qReed,  gainReed,  m_sampleRate);
+    m_formantChest.setupPeak(fChestHz, qChest, gainChest, m_sampleRate);
+    m_formantPipe.setupPeak(fPipeHz,   qPipe,  gainPipe,  m_sampleRate);
+    m_formantReed.setupPeak(fReedHz,   qReed,  gainReed,  m_sampleRate);
 
-    // Vocal Tract / Oral Cavity Resonator (Pàmies-Vilà et al. 2020)
-    // Highly audible vowel formants from throat / deep "OO" (280 Hz) to open "AH" (950 Hz) to sharp "EE" (2600 Hz)
-    float baseVocalTract = juce::jlimit(0.0f, 1.0f, m_params.vocalTract + 0.35f * (m_lipControl - 0.5f));
-    float fVTHz = 280.f * std::pow(2600.f / 280.f, baseVocalTract);
-    float qVT   = 2.2f + 1.8f * baseVocalTract;
-    float gainVT= 5.5f + 4.5f * baseVocalTract;
+    // Vocal tract: from a deep "oo" (280 Hz) through an open "ah" (950 Hz) to a sharp "ee" (2600 Hz)
+    const float vowel  = juce::jlimit(0.0f, 1.0f, m_params.vocalTract + 0.35f * (m_lipControl - 0.5f));
+    float fVTHz        = 280.f * std::pow(2600.f / 280.f, vowel);
+    const float qVT    = 2.2f + 1.8f * vowel;
+    const float gainVT = 5.5f + 4.5f * vowel;
 
-    // In upper registers (clarion/altissimo), couple oral cavity to 2nd harmonic to accelerate attacks
+    // High notes pull the oral cavity towards one of their harmonics
     if (m_reedFreq > 350.f)
     {
-        float targetHarmonic = (m_reedFreq < 750.f) ? (2.0f * m_reedFreq) : m_reedFreq;
-        float pullWeight = juce::jlimit(0.0f, 0.50f, (m_reedFreq - 350.f) / 450.f);
-        fVTHz = (1.0f - pullWeight) * fVTHz + pullWeight * targetHarmonic;
+        const float targetHarmonic = (m_reedFreq < 750.f) ? (2.0f * m_reedFreq) : m_reedFreq;
+        const float pull = juce::jlimit(0.0f, 0.50f, (m_reedFreq - 350.f) / 450.f);
+        fVTHz = (1.0f - pull) * fVTHz + pull * targetHarmonic;
     }
-    m_formantVocalTract.setup(fVTHz, qVT, gainVT, m_sampleRate);
+    m_formantVocalTract.setupPeak(fVTHz, qVT, gainVT, m_sampleRate);
 
-    // Sympathetic Tao wooden windchest chamber body resonance (320-380 Hz)
-    float fTaoHz = 320.f + 50.f * wInhale;
-    float gainTao = 3.2f + 2.0f * wInhale;
-    m_sympatheticTao.setup(fTaoHz, 2.2f, gainTao, m_sampleRate);
-
-    // Suction chiff filter center frequency shifts with suction intensity
-    float chiffCenter = 3200.f + 1200.f * wInhale;
-    m_chiffFilter.setup(chiffCenter, 2.0f, m_sampleRate);
+    m_formantBody.setupPeak(320.f + 50.f * wInhale, 2.2f, 3.2f + 2.0f * wInhale, m_sampleRate);
+    m_chiffFilter.setupBandpass(3200.f + 1200.f * wInhale, 2.0f, m_sampleRate);
 }
 
 //==============================================================================
-void FreeReedModel::setPitch (float midiNote)
+void FreeReedModel::updateVelocityTables()
 {
-    m_baseMidiNote = midiNote;
-    if (std::abs(midiNote - m_lastMidiNote) < 0.0005f)
-        return;
+    m_velocityTablesDirty = false;
 
-    m_lastMidiNote = midiNote;
+    const float sens = m_params.velocitySens;
+    m_velocityCurve = (1.0f - sens) * 0.75f + sens * std::pow(m_noteVelocity, 1.35f);
 
-    // Base 12-TET frequency calculation
-    float freq = 440.f * std::pow(2.f, (midiNote - 69.f) / 12.f);
-    m_reedFreq = juce::jlimit(20.f, m_sampleRate * 0.46f, freq);
-    m_phaseIncrement = juce::MathConstants<float>::twoPi * m_reedFreq / m_sampleRate;
+    static constexpr float base[] = { 1.00f, 0.72f, 0.52f, 0.40f, 0.32f, 0.25f, 0.20f, 0.16f };
 
-    updateFormants();
+    for (int k = 1; k <= kMaxHarmonics; ++k)
+    {
+        const float order = static_cast<float>(k - 1);
+        float level = k <= 8 ? base[k - 1] : 0.16f * std::pow(8.0f / static_cast<float>(k), 1.15f);
+
+        // Upper harmonics fade when playing softly
+        if (k >= 3)
+            level *= (1.0f - sens) + sens * std::pow(m_noteVelocity, order * 0.07f);
+
+        // Tight lips damp them too; 0.3 is the reference embouchure
+        level *= std::exp(-0.15f * (m_params.lipDamping - 0.3f) * order);
+
+        m_staticLevel[static_cast<size_t>(k - 1)] = level;
+    }
+}
+
+void FreeReedModel::updateHarmonics (float f0, bool jump)
+{
+    const float limit = kBandLimit * m_sampleRate;
+    const int   count = countHarmonics(f0, m_sampleRate);
+
+    const float inhaleBite = 1.0f + 0.85f * m_inhaleBlend * m_params.suctionBite;
+    const float brightness = (1.0f - m_params.velocitySens) + m_params.velocitySens * (0.40f + 0.60f * m_noteVelocity);
+    const float evenLevel  = (0.75f + m_params.reedStiffness * 0.45f) * inhaleBite * brightness;
+    const float wallLoss   = 0.08f / m_params.boreDiameterMm; // viscothermal losses grow with sqrt(f) in a narrow tube
+
+    // Harmonics that have just crossed the limit still need this interval to fade out
+    m_numHarmonics = jump ? count : std::max(count, m_numHarmonics);
+    for (int i = 0; i < m_numHarmonics; ++i)
+    {
+        float level = 0.f;
+        if (i < count)
+        {
+            const float hz = static_cast<float>(i + 1) * f0;
+            level = m_staticLevel[static_cast<size_t>(i)] * bandTaper(hz, limit, 1.5f * f0) / (1.0f + wallLoss * std::sqrt(hz));
+            if (i % 2 == 1)
+                level *= evenLevel;
+        }
+        m_harmonics[static_cast<size_t>(i)].moveTo(level, jump);
+    }
+    for (int i = m_numHarmonics; i < kMaxHarmonics; ++i)
+        m_harmonics[static_cast<size_t>(i)] = {};
+
+    const float modeLevel = 0.6f + 0.4f * m_params.reedStiffness;
+    m_modeLevel1.moveTo(0.040f * modeLevel * bandTaper(kModeRatio1 * f0, limit, 1.5f * f0), jump);
+    m_modeLevel2.moveTo(0.015f * modeLevel * bandTaper(kModeRatio2 * f0, limit, 1.5f * f0), jump);
 }
 
 //==============================================================================
-void FreeReedModel::setBreathPressure (float pressure)
+void FreeReedModel::updateControls()
 {
-    float vel = m_noteVelocity;
-    // Perceptual velocity power curve
-    float velExp = std::pow(vel, 1.35f);
-    float dynamicVel = (1.0f - m_params.velocitySens) * 0.75f + m_params.velocitySens * velExp;
+    const bool jump = m_firstControl;
+    m_firstControl  = false;
 
-    float pNorm = juce::jlimit(0.0f, 1.0f, pressure);
-    // Expressive dynamic pressure scaling (>20 dB dynamic range when velocitySens > 0.5)
-    float baseP = (1.0f - m_params.velocitySens) * (0.50f + 0.50f * pNorm)
-                + m_params.velocitySens * (0.08f + 0.92f * pNorm * dynamicVel);
+    if (m_velocityTablesDirty)
+        updateVelocityTables();
 
-    float blowP = 0.40f + 0.60f * juce::jlimit(0.0f, 1.0f, m_params.blowPressure);
-    m_targetPressure = baseP * blowP;
+    // Glide between exhale and inhale
+    const float targetPhase = m_breath.sustainedBass.load(std::memory_order_relaxed) ? kPi
+                                                                                     : m_breath.phase.load(std::memory_order_relaxed);
+    m_respiratoryPhase += m_glideCoeff * (targetPhase - m_respiratoryPhase);
+    m_inhaleBlend = 0.5f * (1.0f - std::cos(m_respiratoryPhase));
+
+    if (! jump)
+        m_suctionTransient = std::max(0.0f, m_suctionTransient - static_cast<float>(kControlInterval) * ratePerSample(0.022f));
+
+    // Free reeds bend slightly with pressure, and start flat when inhaling
+    const float pressureNow = (m_pressure + 0.45f * m_slapPressure) * (1.0f - 0.40f * m_portatoDip);
+    const float note = m_baseMidiNote - 0.28f * m_params.suctionBite * m_suctionTransient + 0.08f * (pressureNow - 0.60f);
+    m_reedFreq = juce::jlimit(20.f, kBandLimit * m_sampleRate, 440.f * std::pow(2.f, (note - 69.f) / 12.f));
+
+    m_increment.moveTo(m_reedFreq / m_sampleRate, jump);
+    updateHarmonics(m_reedFreq, jump);
+
+    m_vibratoPhase = wrapTurns(m_vibratoPhase + 5.5f * static_cast<float>(kControlInterval) / m_sampleRate);
+    m_vibrato.moveTo(1.0f + 0.008f * sinTurns(m_vibratoPhase), jump);
+
+    if (m_formantsDirty || std::abs(m_inhaleBlend - m_formantBlend) > 0.001f || std::abs(m_lipControl - m_formantLip) > 0.001f
+        || std::abs(m_reedFreq - m_formantFreq) > 0.0005f * m_formantFreq)
+        updateFormants();
 }
 
-void FreeReedModel::setLipControl (float slide)
+//==============================================================================
+void FreeReedModel::setBreathPressure (float pressure) noexcept
 {
-    m_lipControl = juce::jlimit(0.f, 1.f, slide);
+    const float sens  = m_params.velocitySens;
+    const float pNorm = juce::jlimit(0.0f, 1.0f, pressure);
+
+    // With full sensitivity the dynamic range is over 20 dB
+    const float base = (1.0f - sens) * (0.50f + 0.50f * pNorm)
+                     + sens * (0.08f + 0.92f * pNorm * m_velocityCurve);
+
+    m_targetPressure = base * (0.40f + 0.60f * juce::jlimit(0.0f, 1.0f, m_params.blowPressure));
 }
 
 //==============================================================================
 void FreeReedModel::noteOn (float midiNote, float velocity)
 {
-    m_noteVelocity   = juce::jlimit(0.01f, 1.0f, velocity);
-    m_active         = true;
-    m_releasing      = false;
-    m_amplitude      = 0.001f;
-    m_pressureSmooth = 0.05f + 0.20f * m_noteVelocity;
-    m_baseMidiNote   = midiNote;
-    m_dcBlocker.reset();
+    m_noteVelocity = juce::jlimit(0.01f, 1.0f, velocity);
+    m_active       = true;
+    m_releasing    = false;
+    m_amplitude    = 0.001f;
+    m_pressure     = 0.05f + 0.20f * m_noteVelocity;
+    m_baseMidiNote = midiNote;
+    m_dcX1 = m_dcY1 = 0.f;
+    m_popPhase1 = m_popPhase2 = 0.f;
+    m_controlPos   = 0;
+    m_firstControl = true;
+    updateVelocityTables();
 
-    // Reset Hunt-Crossley collision & dynamic state
-    m_tongueContactTimer = 0.f;
-    m_effectiveDamping   = 1.0f;
-    m_effectiveStiffness = 1.0f;
-    m_tongueForce        = 0.f;
-    m_portatoDip         = 0.f;
+    // Soft notes bloom gently, hard strikes attack at once
+    const float softness = (1.0f - m_params.velocitySens) + m_params.velocitySens * (0.35f + 0.65f * (1.0f - m_noteVelocity));
+    const float blow     = m_params.blowPressure;
 
-    // Configure attack transient and auto-choke duration according to Articulation mode & Velocity
-    // Soft notes bloom gently (~12-16ms), hard strikes attack instantly (~1.5-2.5ms)
-    float velAttackMod = (1.0f - m_params.velocitySens) + m_params.velocitySens * (0.35f + 0.65f * (1.0f - m_noteVelocity));
+    m_chokeCountdown = -1;
+    m_slapPressure   = 0.f;
+    m_portatoDip     = 0.f;
 
     switch (m_params.articulation)
     {
         case Articulation::SlapTongue:
-        {
-            // Slap-tongue: explosive bamboo percussion with fast decaying reed ring (35-45ms)
-            float noteDurationSec = 0.040f;
-            m_articulationTotalSamples = noteDurationSec * m_sampleRate;
-            m_articulationTimer        = m_articulationTotalSamples;
-            m_slapPrePressure          = 2.2f * m_noteVelocity;
-            m_mechanicalPopLevel       = 1.35f * m_noteVelocity;
-            m_attackRate               = 1.0f / std::max(1.f, 0.0008f * m_sampleRate); // 0.8ms explosive transient
-            m_effectiveDamping         = 2.2f;
-            m_effectiveStiffness       = 1.4f;
+            // Percussive burst that stops itself after 40 ms
+            m_chokeCountdown = std::max(1, juce::roundToInt(0.040f * m_sampleRate));
+            m_slapPressure   = 2.2f * m_noteVelocity;
+            m_popLevel       = 1.35f * m_noteVelocity;
+            m_attackRate     = ratePerSample(0.0008f);
             break;
-        }
 
         case Articulation::Staccato:
-        {
-            // Staccato: punchy detached tongue stroke with auto-choke (30ms - 90ms based on tongueContactMs)
-            float noteDurationSec = std::max(0.025f, m_params.tongueContactMs * 0.0018f);
-            m_articulationTotalSamples = noteDurationSec * m_sampleRate;
-            m_articulationTimer        = m_articulationTotalSamples;
-            m_slapPrePressure          = 0.20f * m_noteVelocity;
-            m_mechanicalPopLevel       = 0.85f * m_noteVelocity * juce::jlimit(0.4f, 1.0f, m_params.blowPressure + 0.3f);
-            m_attackRate               = 1.0f / std::max(1.f, 0.0012f * velAttackMod * m_sampleRate); // 1.2ms instant crisp attack
-            m_effectiveDamping         = 1.0f;
-            m_effectiveStiffness       = 1.25f;
+            // Detached stroke that stops itself after 25-180 ms, depending on the tongue time
+            m_chokeCountdown = std::max(1, juce::roundToInt(std::max(0.025f, m_params.tongueContactMs * 0.0018f) * m_sampleRate));
+            m_slapPressure   = 0.20f * m_noteVelocity;
+            m_popLevel       = 0.85f * m_noteVelocity * juce::jlimit(0.4f, 1.0f, blow + 0.3f);
+            m_attackRate     = ratePerSample(0.0012f * softness);
             break;
-        }
 
         case Articulation::Portato:
-        {
-            // Portato: tongued tenuto with distinct attack click and 20ms initial resistance dip, sustains while held
-            m_articulationTimer        = -1.f;
-            m_slapPrePressure          = 0.0f;
-            m_mechanicalPopLevel       = 0.70f * m_noteVelocity * juce::jlimit(0.4f, 1.0f, m_params.blowPressure + 0.3f);
-            m_attackRate               = 1.0f / std::max(1.f, 0.0025f * velAttackMod * m_sampleRate); // 2.5ms attack
-            m_portatoDip               = 0.65f; // Initial tongue resistance dip
-            m_effectiveDamping         = 1.0f;
-            m_effectiveStiffness       = 1.0f;
+            // Tongued attack with a brief dip, then sustains while held
+            m_portatoDip     = 0.65f;
+            m_popLevel       = 0.70f * m_noteVelocity * juce::jlimit(0.4f, 1.0f, blow + 0.3f);
+            m_attackRate     = ratePerSample(0.0025f * softness);
             break;
-        }
 
         case Articulation::Legato:
         default:
-        {
-            // Legato: silky singing natural acoustic air swelling (~18ms - 30ms smooth fade-in)
-            m_articulationTimer        = -1.f;
-            m_slapPrePressure          = 0.0f;
-            m_mechanicalPopLevel       = 0.15f * m_noteVelocity * juce::jlimit(0.3f, 1.0f, m_params.blowPressure);
-            float baseAttackSec        = 0.018f + 0.012f * velAttackMod;
-            m_attackRate               = 1.0f / std::max(1.f, baseAttackSec * m_sampleRate); // Silky legato attack
-            m_effectiveDamping         = 1.0f;
-            m_effectiveStiffness       = 1.0f;
+            // Smooth 18-30 ms fade-in
+            m_popLevel       = 0.15f * m_noteVelocity * juce::jlimit(0.3f, 1.0f, blow);
+            m_attackRate     = ratePerSample(0.018f + 0.012f * softness);
             break;
-        }
-    }
-    m_mechanicalPopPhase = 0.f;    // Dynamic 2-Octave Keyboard Adaptability:
-    int intNote = static_cast<int>(std::round(midiNote));
-
-    if (!s_hasSustainedBassNote)
-    {
-        s_baseOctaveNote = (intNote / 12) * 12;
     }
 
-    if (s_hasSustainedBassNote)
-    {
-        // When an intentional bass drone is held with melody, lock to continuous Inhale (Suction)
-        s_globalBreathPhase = juce::MathConstants<float>::pi;
-        m_respiratoryPhase  = juce::MathConstants<float>::pi;
-        m_suctionTransient  = 1.0f;
-    }
-    else
-    {
-        // Default Solo/Melodic note: pure EXHALE (Blow stroke)
-        s_globalBreathPhase = 0.0f;
-        m_respiratoryPhase  = 0.0f;
-        m_suctionTransient  = 0.0f;
-    }
-
-    m_inhaleBlend = 0.5f * (1.0f - std::cos(m_respiratoryPhase));
-
-    // If in Inhale phase, trigger punchy suction transient scoop (-28 cents)
-    if (m_inhaleBlend >= 0.30f)
-        m_suctionTransient = 1.0f;
-    else
-        m_suctionTransient = 0.0f;
-
-    setPitch(midiNote);
-    updateFormants();
+    // Under a drone the breath stays on suction; otherwise a new note is blown
+    const bool inhale = m_breath.sustainedBass.load(std::memory_order_relaxed);
+    m_respiratoryPhase = inhale ? kPi : 0.f;
+    m_inhaleBlend      = inhale ? 1.f : 0.f;
+    m_suctionTransient = inhale ? 1.f : 0.f;
+    m_breath.phase.store(m_respiratoryPhase, std::memory_order_relaxed);
 }
 
 void FreeReedModel::noteOff (float releaseTime)
 {
     m_releasing = true;
 
-    // Hunt-Crossley Articulation Damping on Note-Off (Chatziioannou et al. 2019)
     switch (m_params.articulation)
     {
-        case Articulation::Staccato:
-            // Immediate tongue arrest: damping jumps, rapid decay < 6ms
-            m_effectiveDamping = 6.0f;
-            m_releaseRate      = 1.0f / std::max(1.f, 0.006f * m_sampleRate);
-            break;
-
-        case Articulation::SlapTongue:
-            // Violent tongue slap cutoff: heavy damping jump
-            m_effectiveDamping = 10.0f;
-            m_releaseRate      = 1.0f / std::max(1.f, 0.004f * m_sampleRate);
-            break;
-
-        case Articulation::Portato:
-            // Gentle breath release (~40ms)
-            m_effectiveDamping = 1.8f;
-            m_releaseRate      = 1.0f / std::max(1.f, 0.040f * m_sampleRate);
-            break;
-
+        case Articulation::Staccato:   m_releaseRate = ratePerSample(0.006f);      break;
+        case Articulation::SlapTongue: m_releaseRate = ratePerSample(0.004f);      break;
+        case Articulation::Portato:    m_releaseRate = ratePerSample(0.040f);      break;
         case Articulation::Legato:
-        default:
-            // Natural resonant decay (~55ms)
-            m_effectiveDamping = 1.2f;
-            m_releaseRate      = 1.0f / std::max(1.f, releaseTime * m_sampleRate);
-            break;
+        default:                       m_releaseRate = ratePerSample(releaseTime); break;
     }
 }
 
 void FreeReedModel::retriggerBreathPulse (float velocity, BreathDirection dir)
 {
-    m_noteVelocity = velocity;
-    m_releasing = false;
-    m_articulationTimer = -1.f; // Reset choke timer
+    // A voice that is releasing or idle has no note any more: reviving it would leave it hanging
+    if (! isSustaining())
+        return;
 
-    // Direct Keyswitch Forced Respiration
-    if (dir == BreathDirection::Inhale)
-    {
-        s_globalBreathPhase = juce::MathConstants<float>::pi;
-        m_respiratoryPhase  = juce::MathConstants<float>::pi;
-        m_suctionTransient  = 1.0f;
-        m_inhaleBlend       = 1.0f;
-    }
-    else
-    {
-        s_globalBreathPhase = 0.0f;
-        m_respiratoryPhase  = 0.0f;
-        m_suctionTransient  = 0.0f;
-        m_inhaleBlend       = 0.0f;
-    }
+    m_noteVelocity = juce::jlimit(0.01f, 1.0f, velocity);
+    updateVelocityTables();
+    m_chokeCountdown = -1;
+
+    const bool inhale = dir == BreathDirection::Inhale;
+    m_respiratoryPhase = inhale ? kPi : 0.f;
+    m_inhaleBlend      = inhale ? 1.f : 0.f;
+    m_suctionTransient = inhale ? 1.f : 0.f;
+    m_breath.phase.store(m_respiratoryPhase, std::memory_order_relaxed);
 }
 
 //==============================================================================
-float FreeReedModel::processSample()
+void FreeReedModel::render (float* output, int numSamples)
 {
-    if (!m_active)
-        return 0.f;
-
-    // 1. Advance continuous respiratory lung cycle
-    //
-    // Bounded phase wrap. The former "while (diff < -pi) diff += twoPi" form
-    // never terminates when diff is +/-inf (inf + twoPi == inf), which hangs
-    // the audio thread forever and makes the host appear frozen/crashed right
-    // when the first note starts.
-    auto wrapPi = [](float d) -> float
+    while (numSamples > 0 && m_active)
     {
-        constexpr float pi    = juce::MathConstants<float>::pi;
-        constexpr float twoPi = juce::MathConstants<float>::twoPi;
+        if (m_controlPos == 0)
+            updateControls();
 
-        if (!std::isfinite (d))
-            return 0.0f;
+        int n = std::min(numSamples, kControlInterval - m_controlPos);
+        if (m_chokeCountdown > 0)
+            n = std::min(n, m_chokeCountdown);
 
-        d -= twoPi * std::floor ((d + pi) / twoPi);   // -> [-pi, pi]
-        return d;
-    };
+        renderSegment(output, n);
+        output     += n;
+        numSamples -= n;
+        m_controlPos = (m_controlPos + n) % kControlInterval;
 
-    if (s_hasSustainedBassNote)
-    {
-        // Smoothly and swiftly glide/lock to pure Inhale (Succión) at PI
-        float targetPhase = juce::MathConstants<float>::pi;
-        float diff = wrapPi (targetPhase - m_respiratoryPhase);
-        m_respiratoryPhase += 0.02f * diff;
-    }
-    else
-    {
-        // Solo/Melodic: Follow global breath phase (Exhale at 0.0 or Keyswitch)
-        float targetPhase = s_globalBreathPhase;
-        float diff = wrapPi (targetPhase - m_respiratoryPhase);
-        m_respiratoryPhase += 0.02f * diff;
-    }
-
-    if (!std::isfinite (m_respiratoryPhase))
-        m_respiratoryPhase = 0.0f;
-
-    s_globalBreathPhase = m_respiratoryPhase;
-
-    // Smooth Inhale/Exhale cross-fade factor: [0.0 = pure Exhale .. 1.0 = pure Inhale]
-    m_inhaleBlend = 0.5f * (1.0f - std::cos(m_respiratoryPhase));
-
-    // Decaying suction transient pitch scoop
-    if (m_suctionTransient > 0.0001f)
-        m_suctionTransient = std::max(0.0f, m_suctionTransient - m_suctionDecayRate);
-
-    // Articulation auto-choke timer for Staccato and Slap-Tongue
-    if (m_articulationTimer > 0.f)
-    {
-        m_articulationTimer -= 1.0f;
-        if (m_articulationTimer <= 0.f)
+        if (m_chokeCountdown > 0 && (m_chokeCountdown -= n) == 0)
         {
-            m_releasing = true;
-            if (m_params.articulation == Articulation::SlapTongue)
+            // A short note stops itself, key down or not
+            m_chokeCountdown = -1;
+            if (! m_releasing)
             {
-                m_effectiveDamping = 8.0f;
-                m_releaseRate = 1.0f / std::max(1.f, 0.005f * m_sampleRate); // 5ms abrupt slap cutoff
-            }
-            else if (m_params.articulation == Articulation::Staccato)
-            {
-                m_effectiveDamping = 5.0f;
-                m_releaseRate = 1.0f / std::max(1.f, 0.007f * m_sampleRate); // 7ms clean tongue arrest
+                m_releasing   = true;
+                m_releaseRate = ratePerSample(m_params.articulation == Articulation::SlapTongue ? 0.005f : 0.007f);
             }
         }
     }
 
-    // Slap-tongue pre-pressure rapid decay (~15ms)
-    if (m_slapPrePressure > 0.001f)
-        m_slapPrePressure *= 0.970f;
+    std::fill(output, output + numSamples, 0.f);
+}
 
-    // Portato initial re-articulation dip decay (~22ms)
-    if (m_portatoDip > 0.001f)
-        m_portatoDip *= 0.985f;
+void FreeReedModel::renderSegment (float* output, int n)
+{
+    // Separate loops over short arrays: the compiler turns the arithmetic ones into SIMD code
+    using Block = std::array<float, static_cast<size_t>(kControlInterval)>;
+    alignas(16) Block sine, cosine, stepSine, stepCosine, mode1, mode2, reed, pressure, shimmer, noise, position;
+    const auto count = static_cast<size_t>(n);
 
-    // Hunt-Crossley Tongue Contact & Damping Simulation (Chatziioannou et al. 2019)
-    if (m_tongueContactTimer > 0.f)
+    // 1. Slow random movement, breath pressure, phases and air noise
+    const float targetPressure = m_releasing ? 0.f : m_targetPressure * m_breath.swell.load(std::memory_order_relaxed);
+    const float chiffGain      = 0.010f + 0.085f * m_inhaleBlend * m_params.suctionBite;
+
+    for (size_t i = 0; i < count; ++i)
     {
-        m_tongueContactTimer -= 1.0f;
-        // Dissipative contact force f_tg = k_tg * [y_tg - y]^1.2 * (1 + r_tg * v)
-        m_tongueForce = 0.45f * (m_effectiveDamping - 1.0f) * (1.0f + 1.8f * m_phaseIncrement);
+        position[i] = static_cast<float>(m_controlPos + static_cast<int>(i));
+
+        const float random = nextRandomFloat();
+        m_jitter  += m_jitterCoeff * (random - m_jitter);
+        m_shimmer += m_shimmerCoeff * (1.0f + 0.035f * random - m_shimmer);
+        shimmer[i] = m_shimmer;
+
+        m_pressure     += m_pressureCoeff * (targetPressure - m_pressure);
+        m_slapPressure *= m_slapDecay;
+        m_portatoDip   *= m_dipDecay;
+        const float p   = (m_pressure + 0.45f * m_slapPressure) * (1.0f - 0.40f * m_portatoDip);
+
+        const float increment = (m_increment.start + m_increment.step * position[i]) * (1.0f + 0.0025f * m_jitter);
+        m_phase      = wrapTurns(m_phase + increment);
+        m_modePhase1 = wrapTurns(m_modePhase1 + increment * kModeRatio1);
+        m_modePhase2 = wrapTurns(m_modePhase2 + increment * kModeRatio2);
+        stepSine[i] = m_phase;
+        mode1[i]    = m_modePhase1;
+        mode2[i]    = m_modePhase2;
+
+        // Pink noise through the air friction band
+        const float white = nextRandomFloat();
+        m_noiseB0 = 0.99765f * m_noiseB0 + white * 0.0990460f;
+        m_noiseB1 = 0.96300f * m_noiseB1 + white * 0.2965164f;
+        m_noiseB2 = 0.57000f * m_noiseB2 + white * 1.0526913f;
+        noise[i]  = m_chiffFilter.process(m_noiseB0 + m_noiseB1 + m_noiseB2 + white * 0.1848f) * chiffGain * p;
+
+        m_breathJitter += m_breathJitterCoeff * (nextRandomFloat() - m_breathJitter);
+        pressure[i] = p;
     }
-    else if (!m_releasing)
+
+    // 2. Reed: inharmonic modes, then the harmonics, each one rotating the previous
+    for (size_t i = 0; i < count; ++i)
     {
-        m_tongueForce = 0.f;
-        m_effectiveDamping = 1.0f;
-        m_effectiveStiffness = 1.0f;
+        float s, c;
+        sinCosTurns(stepSine[i], s, c);
+        sine[i]   = stepSine[i]   = s;
+        cosine[i] = stepCosine[i] = c;
+        reed[i] = (m_modeLevel1.start + m_modeLevel1.step * position[i]) * sinTurns(mode1[i])
+                + (m_modeLevel2.start + m_modeLevel2.step * position[i]) * sinTurns(mode2[i]);
     }
 
-    // Mechanical bamboo fingerhole pop & bronze tongue release impulse
-    float popSound = 0.f;
-    if (m_mechanicalPopLevel > 0.0001f)
+    for (int k = 0; k < m_numHarmonics; ++k)
     {
-        m_mechanicalPopPhase += juce::MathConstants<float>::twoPi * (380.f + 140.f * m_inhaleBlend) / m_sampleRate;
-        if (m_mechanicalPopPhase >= juce::MathConstants<float>::twoPi)
-            m_mechanicalPopPhase -= juce::MathConstants<float>::twoPi;
+        const auto  h = static_cast<size_t>(k);
+        const float level = m_harmonics[h].start, step = m_harmonics[h].step;
+        const float offsetCos = m_offsetCos[h], offsetSin = m_offsetSin[h];
 
-        popSound = m_mechanicalPopLevel * (std::sin(m_mechanicalPopPhase) + 0.35f * std::sin(m_mechanicalPopPhase * 4.2f));
-        m_mechanicalPopLevel = std::max(0.0f, m_mechanicalPopLevel - m_mechanicalPopDecay);
-    }
-
-    // Refresh dynamic formants every 16 samples for peak CPU efficiency
-    if (++m_formantUpdateCounter >= 16)
-    {
-        m_formantUpdateCounter = 0;
-        updateFormants();
-    }
-
-    // 2. Smooth breath pressure tracking with articulation dynamics
-    float targetP = m_releasing ? 0.f : m_targetPressure;
-    constexpr float kPressureSmoothing = 0.015f;
-    m_pressureSmooth += kPressureSmoothing * (targetP - m_pressureSmooth);
-    float Pm = (m_pressureSmooth + 0.45f * m_slapPrePressure) * (1.0f - 0.40f * m_portatoDip);
-
-    // 3. Dynamic Aerodynamic Pitch Pulling & Micro-Jitter (Natural Acoustic Life)
-    // Physical free reeds bend slightly with pressure (~6-12 cents on forte)
-    float pressurePitchPull = 0.08f * (Pm - 0.60f);
-    float suctionCentOffset = -28.0f * m_params.suctionBite * m_suctionTransient;
-    float effectiveNote = m_baseMidiNote + (suctionCentOffset / 100.0f) + pressurePitchPull;
-    float effectiveFreq = 440.f * std::pow(2.f, (effectiveNote - 69.f) / 12.f);
-    m_reedFreq = juce::jlimit(20.f, m_sampleRate * 0.46f, effectiveFreq);
-
-    // Cycle-to-cycle aero-elastic micro-jitter (~0.25% frequency perturbation)
-    float rnd = nextRandomFloat();
-    m_jitterFiltered = 0.982f * m_jitterFiltered + 0.018f * rnd;
-    m_shimmerFiltered = 0.990f * m_shimmerFiltered + 0.010f * (1.0f + 0.035f * rnd);
-
-    float jitteredFreq = m_reedFreq * (1.0f + 0.0025f * m_jitterFiltered);
-    m_phaseIncrement = juce::MathConstants<float>::twoPi * jitteredFreq / m_sampleRate;
-
-    m_phase += m_phaseIncrement;
-    if (m_phase >= juce::MathConstants<float>::twoPi)
-        m_phase -= juce::MathConstants<float>::twoPi;
-
-    // Bronze reed cantilever mechanical eigenmodes (~6.27 f0 and ~17.5 f0)
-    m_reedEigenPhase1 += m_phaseIncrement * 6.27f;
-    if (m_reedEigenPhase1 >= juce::MathConstants<float>::twoPi)
-        m_reedEigenPhase1 -= juce::MathConstants<float>::twoPi;
-
-    m_reedEigenPhase2 += m_phaseIncrement * 17.5f;
-    if (m_reedEigenPhase2 >= juce::MathConstants<float>::twoPi)
-        m_reedEigenPhase2 -= juce::MathConstants<float>::twoPi;
-
-    float bronzeEigenmodes = (0.040f * std::sin(m_reedEigenPhase1) + 0.015f * std::sin(m_reedEigenPhase2))
-                           * (0.6f + 0.4f * m_params.reedStiffness * m_effectiveStiffness);
-
-    // 4. Multi-Harmonic Free-Reed Spectral Excitation (with Viscothermal Bamboo Losses)
-    int maxHarmonics = std::min(28, static_cast<int>((m_sampleRate * 0.46f) / m_reedFreq));
-    float nyquistLimit = m_sampleRate * 0.46f;
-    float reedSignal = bronzeEigenmodes;
-
-    // Inhale suction increases tongue vibration curvature and harmonic bite
-    float inhaleBite = 1.0f + 0.85f * m_inhaleBlend * m_params.suctionBite;
-    float dynamicBrightness = (1.0f - m_params.velocitySens) + m_params.velocitySens * (0.40f + 0.60f * m_noteVelocity);
-    float stiffFactor = (0.75f + m_params.reedStiffness * 0.45f) * inhaleBite * m_effectiveStiffness * dynamicBrightness;
-
-    for (int k = 1; k <= maxHarmonics; ++k)
-    {
-        float harmFreq = static_cast<float>(k) * m_reedFreq;
-        float taper = juce::jlimit(0.f, 1.f, (nyquistLimit - harmFreq) / (m_reedFreq * 1.5f));
-        if (taper <= 0.f) break;
-
-        // Viscothermal boundary layer loss in bamboo tube: alpha_v proportional to sqrt(k * f0) / boreDiameter
-        float viscFactor = 1.0f / (1.0f + 0.008f * std::sqrt(harmFreq) / (m_params.boreDiameterMm * 0.1f));
-
-        // Natural dynamic roll-off of higher harmonics when playing softly
-        float velHarmTaper = (1.0f - m_params.velocitySens) + m_params.velocitySens * std::pow(m_noteVelocity, (k - 1) * 0.07f);
-
-        float amp = 0.f;
-        switch (k)
+        for (size_t i = 0; i < count; ++i)
         {
-            case 1:  amp = 1.00f; break;
-            case 2:  amp = 0.72f * stiffFactor; break;
-            case 3:  amp = 0.52f * velHarmTaper; break;
-            case 4:  amp = 0.40f * stiffFactor * velHarmTaper; break;
-            case 5:  amp = 0.32f * velHarmTaper; break;
-            case 6:  amp = 0.25f * stiffFactor * velHarmTaper; break;
-            case 7:  amp = 0.20f * velHarmTaper; break;
-            case 8:  amp = 0.16f * stiffFactor * velHarmTaper; break;
-            default:
-                amp = 0.16f * std::pow(8.0f / static_cast<float>(k), 1.15f) * ( (k % 2 == 0) ? stiffFactor : 1.0f ) * velHarmTaper;
-                break;
-        }
-
-        // Slight natural dispersion across higher overtones for organic warmth
-        float harmonicPhase = static_cast<float>(k) * m_phase + 0.035f * std::sin(static_cast<float>(k) * 0.5f);
-        reedSignal += amp * taper * viscFactor * std::sin(harmonicPhase);
-    }
-
-    // Apply Hunt-Crossley contact damping attenuation to exciter
-    if (m_tongueForce > 0.001f)
-        reedSignal /= (1.0f + m_tongueForce);
-
-    // 5. Smooth Acoustic Aerodynamic Slit Flow & Shimmer
-    float reedSq = reedSignal * reedSignal;
-    float aperture = 1.0f / (1.0f + 0.18f * reedSq);
-    float flowVelocity = reedSignal * aperture;
-
-    // Asymmetric hyperbolic excitation for rich bronze free-reed character
-    float suctionSatDrive = 1.25f + 0.50f * m_inhaleBlend * m_params.suctionBite + 0.4f * m_slapPrePressure;
-    float exciterSound = std::tanh(suctionSatDrive * flowVelocity + 0.14f * (flowVelocity * flowVelocity - 0.4f)) * m_shimmerFiltered;
-
-    // 6. Turbulent Airflow Friction & Suction Chiff Noise
-    // Pink-filtered acoustic air friction across the bamboo aperture and mouthbox
-    float white = nextRandomFloat();
-    m_noiseB0 = 0.99765f * m_noiseB0 + white * 0.0990460f;
-    m_noiseB1 = 0.96300f * m_noiseB1 + white * 0.2965164f;
-    m_noiseB2 = 0.57000f * m_noiseB2 + white * 1.0526913f;
-    float pinkNoise = m_noiseB0 + m_noiseB1 + m_noiseB2 + white * 0.1848f;
-
-    float chiffNoise = m_chiffFilter.process(pinkNoise);
-    // Suction chiff is distinctly louder and textured during Inhale strokes
-    float chiffGain = (0.010f + 0.085f * m_inhaleBlend * m_params.suctionBite) * Pm;
-
-    // 7. Organic Diaphragm Breath Micro-Dynamics
-    m_breathLfoPhase += 5.5f * juce::MathConstants<float>::twoPi / m_sampleRate;
-    if (m_breathLfoPhase >= juce::MathConstants<float>::twoPi)
-        m_breathLfoPhase -= juce::MathConstants<float>::twoPi;
-
-    m_breathJitter = 0.97f * m_breathJitter + 0.03f * nextRandomFloat();
-
-    // Diaphragm respiratory pressure modulation (breathing swell)
-    float lungPressureSwell = 0.92f + 0.16f * (1.0f - 0.3f * m_inhaleBlend) * std::sin(m_respiratoryPhase);
-    float breathVibrato = lungPressureSwell * (1.0f + 0.008f * std::sin(m_breathLfoPhase) + 0.006f * m_breathJitter);
-
-    // Combine exciter, turbulent chiff, and mechanical bamboo pop
-    float rawAcoustic = (exciterSound + chiffNoise * chiffGain + popSound * 0.45f) * breathVibrato * Pm;
-
-    // 8. Quad Acoustic Body Resonators + Vocal Tract (Tao Windchest + Sympathetic Tao Body + Bamboo Chimney + Reed Buzz + Vocal Tract)
-    float fChest = m_formantChest.process(rawAcoustic);
-    float fTao   = m_sympatheticTao.process(fChest);
-    float fPipe  = m_formantPipe.process(fTao);
-    float fReed  = m_formantReed.process(fPipe);
-    float fVT    = m_formantVocalTract.process(fReed);
-
-    // 9. Output DC-blocking and Clean Acoustic Gain Staging
-    float cleanAcoustic = m_dcBlocker.process(fVT);
-    float outSample = cleanAcoustic * 0.22f; // Calibrated: single note ~ -12 dBFS, full polyphonic chords ~ -6 to -4 dBFS
-
-    // Gentle soft-limiter only at extreme safety peaks
-    if (std::abs(outSample) > 0.95f)
-        outSample = std::tanh(outSample);
-
-    // 10. Natural Organic Silky Amplitude Envelope (smoothstep S-curve for soft fade-in)
-    if (!m_releasing)
-    {
-        m_amplitude = std::min(1.f, m_amplitude + m_attackRate);
-    }
-    else
-    {
-        m_amplitude = std::max(0.f, m_amplitude - m_releaseRate);
-        if (m_amplitude <= 0.0001f)
-        {
-            m_active = false;
-            m_amplitude = 0.f;
+            const float s = sine[i], c = cosine[i];
+            reed[i]  += (level + step * position[i]) * (s * offsetCos + c * offsetSin);
+            sine[i]   = s * stepCosine[i] + c * stepSine[i];
+            cosine[i] = c * stepCosine[i] - s * stepSine[i];
         }
     }
 
-    // Smoothstep S-curve: soft concave start for silky ("sedoso") acoustic breath rise
-    float smoothEnvelope = m_amplitude * m_amplitude * (3.0f - 2.0f * m_amplitude);
-    return outSample * smoothEnvelope;
+    // 3. Aerodynamic saturation, before the formants
+    const float inhaleDrive = 0.50f * m_inhaleBlend * m_params.suctionBite;
+    for (size_t i = 0; i < count; ++i)
+        reed[i] = aerodynamicSaturation(reed[i], pressure[i], inhaleDrive) * shimmer[i] + noise[i];
+
+    if (m_popLevel > 0.f)
+    {
+        const float popIncrement = (380.f + 140.f * m_inhaleBlend) / m_sampleRate, popDecay = ratePerSample(0.014f);
+        for (size_t i = 0; i < count; ++i)
+        {
+            m_popPhase1 = wrapTurns(m_popPhase1 + popIncrement);
+            m_popPhase2 = wrapTurns(m_popPhase2 + 4.2f * popIncrement);
+            reed[i]    += 0.45f * m_popLevel * (sinTurns(m_popPhase1) + 0.35f * sinTurns(m_popPhase2));
+            m_popLevel  = std::max(0.f, m_popLevel - popDecay);
+        }
+    }
+
+    // 4. Resonances, DC blocker and envelope
+    const float airJitter = 1.0f + 0.006f * m_breathJitter;
+    for (size_t i = 0; i < count; ++i)
+    {
+        float x = reed[i] * pressure[i] * (m_vibrato.start + m_vibrato.step * position[i]) * airJitter;
+        x = m_formantChest.process(x);
+        x = m_formantBody.process(x);
+        x = m_formantPipe.process(x);
+        x = m_formantReed.process(x);
+        x = m_formantVocalTract.process(x);
+
+        m_dcY1 = x - m_dcX1 + m_dcPole * m_dcY1;
+        m_dcX1 = x;
+
+        m_amplitude = m_releasing ? std::max(0.f, m_amplitude - m_releaseRate)
+                                  : std::min(1.f, m_amplitude + m_attackRate);
+
+        // S-shaped fade; polyphony gain and peak limiting come later (KhaenSynthesiser, OutputLimiter)
+        output[i] = m_dcY1 * kOutputGain * m_amplitude * m_amplitude * (3.0f - 2.0f * m_amplitude);
+    }
+
+    if (m_releasing && m_amplitude <= 0.0001f)
+    {
+        m_active    = false;
+        m_amplitude = 0.f;
+    }
 }

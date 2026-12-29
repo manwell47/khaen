@@ -1,142 +1,200 @@
 #include "KhaenVoice.h"
+#include <array>
 
-//==============================================================================
-KhaenVoice::KhaenVoice()
+float KhaenVoice::expressiveVelocity (float velocity) noexcept
 {
-    m_pressureSmooth.reset(static_cast<int>(44100.0 * kSmoothingMs / 1000.f));
-    m_pitchBendSmooth.reset(static_cast<int>(44100.0 * kSmoothingMs / 1000.f));
-    m_timbreSmooth.reset(static_cast<int>(44100.0 * kSmoothingMs / 1000.f));
+    constexpr float softest = 0.12f, exponent = 1.2f;
+    return softest + (1.f - softest) * std::pow(juce::jlimit(0.f, 1.f, velocity), exponent);
 }
 
 //==============================================================================
 void KhaenVoice::prepare (double sampleRate, int blockSize)
 {
-    m_sampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
-    m_blockSize  = blockSize;
+    const double sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+    const int smoothSamples = static_cast<int>(sr * kSmoothingMs / 1000.0);
 
-    int smoothSamples = static_cast<int>(m_sampleRate * kSmoothingMs / 1000.f);
     m_pressureSmooth.reset(smoothSamples);
-    m_pitchBendSmooth.reset(smoothSamples);
+    m_bendSmooth.reset(smoothSamples);
     m_timbreSmooth.reset(smoothSamples);
+    m_fadeSamples = juce::jmax(1, juce::roundToInt(sr * kFadeOutMs / 1000.0));
 
-    m_model.prepare(m_sampleRate, blockSize);
+    m_model.prepare(sr, blockSize);
+    kill();
 }
 
 //==============================================================================
-void KhaenVoice::setModelParameters (const FreeReedModel::Parameters& params)
+void KhaenVoice::start (const Note& note)
 {
-    m_params = params;
-    m_model.setParameters(params);
+    m_note     = note;
+    m_released = false;
+    beginNote();
+}
+
+void KhaenVoice::steal (const Note& note)
+{
+    m_note     = note;
+    m_released = false;
+    m_hasNext  = true;
+    beginFade();
+}
+
+void KhaenVoice::fadeOut()
+{
+    if (isIdle())
+        return;
+
+    m_released = true;
+    m_hasNext  = false;
+    beginFade();
+}
+
+void KhaenVoice::release()
+{
+    if (isIdle() || m_released)
+        return;
+
+    m_released = true;
+    if (m_state == State::Sounding)
+        m_model.noteOff(0.12f); // 120 ms release (other articulations use shorter ones)
+}
+
+void KhaenVoice::kill()
+{
+    m_model.reset();
+    m_state         = State::Idle;
+    m_released      = false;
+    m_hasNext       = false;
+    m_fadeRemaining = 0;
+    keyDown         = false;
+    sostenutoHeld   = false;
+    waxed           = false;
+    heldSamples     = 0;
+}
+
+//==============================================================================
+void KhaenVoice::beginNote()
+{
+    m_state        = State::Sounding;
+    m_hasNext      = false;
+    m_velocity     = expressiveVelocity(m_note.velocity);
+    m_soundingNote = static_cast<float>(m_note.number);
+
+    m_bendSmooth.setCurrentAndTargetValue(m_note.bendSemitones);
+
+    // Standard keyboards send no pressure, so velocity drives the breath instead
+    const float breath = breathFor(m_note.pressure);
+    m_pressureSmooth.setCurrentAndTargetValue(0.15f * breath);
+    m_pressureSmooth.setTargetValue(breath);
+
+    m_timbreSmooth.setCurrentAndTargetValue(m_note.timbre);
+
+    m_model.noteOn(m_soundingNote, m_velocity);
+}
+
+void KhaenVoice::beginFade()
+{
+    // A fade already in progress keeps going, so repeated steals never restart it
+    if (m_state != State::FadingOut)
+    {
+        m_state         = State::FadingOut;
+        m_fadeRemaining = m_fadeSamples;
+    }
+}
+
+void KhaenVoice::finishFade()
+{
+    if (! m_hasNext)
+    {
+        kill();
+        return;
+    }
+
+    m_model.reset();
+    beginNote();
+    if (m_released) // the key went up during the fade
+        m_model.noteOff(0.12f);
 }
 
 //==============================================================================
 void KhaenVoice::retriggerBreathPulse (float velocity, FreeReedModel::BreathDirection dir)
 {
-    if (m_model.isActive())
-    {
-        m_model.retriggerBreathPulse(velocity, dir);
-        m_pressureSmooth.setCurrentAndTargetValue(std::min(1.4f, m_pressureSmooth.getCurrentValue() + 0.35f * velocity));
-    }
-}
-
-//==============================================================================
-void KhaenVoice::noteStarted()
-{
-    auto note = getCurrentlyPlayingNote();
-
-    m_noteVelocity = note.noteOnVelocity.asUnsignedFloat();
-    if (m_noteVelocity <= 0.01f)
-        m_noteVelocity = 0.8f;
-
-    // Base MIDI pitch
-    float midiNote = static_cast<float>(note.initialNote);
-
-    // MPE pitch bend
-    float pitchBendSemitones = note.pitchbend.asSignedFloat() * 48.f;
-    m_pitchBendSmooth.setCurrentAndTargetValue(pitchBendSemitones);
-
-    // Pressure/Breath: In legacy MIDI / standard keyboard, pressure is 0, so use velocity!
-    float pressure = note.pressure.asUnsignedFloat();
-    float breath = (pressure > 0.01f) ? pressure : m_noteVelocity;
-        
-    // Silky smooth breath ramp on note onset
-    m_pressureSmooth.setCurrentAndTargetValue(0.15f * breath);
-    m_pressureSmooth.setTargetValue(breath);
-    m_model.setBreathPressure(breath);
-
-    // MPE timbre (slide/Y) -> lip control
-    float timbre = note.timbre.asUnsignedFloat();
-    m_timbreSmooth.setCurrentAndTargetValue(timbre);
-    m_model.setLipControl(timbre);
-
-    m_model.noteOn(midiNote, m_noteVelocity);
-    m_model.setPitch(midiNote + pitchBendSemitones);
-}
-
-//==============================================================================
-void KhaenVoice::noteStopped (bool allowTailOff)
-{
-    if (allowTailOff)
-        m_model.noteOff(0.12f); // 120ms release
-    else
-        m_model.noteOff(0.005f); // 5ms quick release
-}
-
-//==============================================================================
-void KhaenVoice::notePressureChanged()
-{
-    float pressure = getCurrentlyPlayingNote().pressure.asUnsignedFloat();
-    float breath = (pressure > 0.01f) ? pressure : m_noteVelocity;
-    m_pressureSmooth.setTargetValue(breath);
-}
-
-void KhaenVoice::notePitchbendChanged()
-{
-    auto note = getCurrentlyPlayingNote();
-    float pitchBendSemitones = note.pitchbend.asSignedFloat() * 48.f;
-    m_pitchBendSmooth.setTargetValue(pitchBendSemitones);
-}
-
-void KhaenVoice::noteTimbreChanged()
-{
-    float timbre = getCurrentlyPlayingNote().timbre.asUnsignedFloat();
-    m_timbreSmooth.setTargetValue(timbre);
-}
-
-void KhaenVoice::noteKeyStateChanged() {}
-
-//==============================================================================
-void KhaenVoice::renderNextBlock (juce::AudioBuffer<float>& outputBuffer,
-                                   int startSample,
-                                   int numSamples)
-{
-    if (!m_model.isActive())
+    if (m_state != State::Sounding || m_released || ! m_model.isSustaining())
         return;
 
-    auto* leftChan  = outputBuffer.getWritePointer(0);
-    auto* rightChan = outputBuffer.getNumChannels() > 1
-                    ? outputBuffer.getWritePointer(1) : nullptr;
+    m_model.retriggerBreathPulse(expressiveVelocity(velocity), dir);
+    m_pressureSmooth.setCurrentAndTargetValue(std::min(1.4f, m_pressureSmooth.getCurrentValue() + 0.35f * velocity));
+}
 
-    auto note = getCurrentlyPlayingNote();
-    float baseMidiNote = static_cast<float>(note.initialNote);
+//==============================================================================
+void KhaenVoice::setBend (float semitones)
+{
+    m_note.bendSemitones = semitones;
+    if (m_state == State::Sounding)
+        m_bendSmooth.setTargetValue(semitones);
+}
 
-    for (int i = startSample; i < startSample + numSamples; ++i)
+void KhaenVoice::setPressure (float pressure)
+{
+    m_note.pressure = pressure;
+    if (m_state == State::Sounding)
+        m_pressureSmooth.setTargetValue(breathFor(pressure));
+}
+
+void KhaenVoice::setTimbre (float timbre)
+{
+    m_note.timbre = timbre;
+    if (m_state == State::Sounding)
+        m_timbreSmooth.setTargetValue(timbre);
+}
+
+//==============================================================================
+float KhaenVoice::getWeight() const noexcept
+{
+    if (isIdle())
+        return 0.f;
+    return m_state == State::Sounding && m_released ? m_model.getAmplitude() : 1.f;
+}
+
+//==============================================================================
+void KhaenVoice::updateModel (int numSamples) noexcept
+{
+    m_model.setPitch(m_soundingNote + m_bendSmooth.getCurrentValue());
+    m_model.setBreathPressure(m_pressureSmooth.getCurrentValue());
+    m_model.setLipControl(m_timbreSmooth.getCurrentValue());
+
+    m_bendSmooth.skip(numSamples);
+    m_pressureSmooth.skip(numSamples);
+    m_timbreSmooth.skip(numSamples);
+}
+
+void KhaenVoice::render (float* output, int numSamples)
+{
+    std::array<float, static_cast<size_t>(FreeReedModel::kControlInterval)> block;
+
+    while (numSamples > 0 && ! isIdle())
     {
-        float pressure  = m_pressureSmooth.getNextValue();
-        float timbre    = m_timbreSmooth.getNextValue();
-        float pitchBend = m_pitchBendSmooth.getNextValue();
+        int n = juce::jmin(numSamples, FreeReedModel::kControlInterval);
+        if (m_state == State::FadingOut)
+            n = juce::jmin(n, m_fadeRemaining);
 
-        m_model.setPitch(baseMidiNote + pitchBend);
-        m_model.setBreathPressure(pressure);
-        m_model.setLipControl(timbre);
+        updateModel(n);
+        m_model.render(block.data(), n);
 
-        float sample = m_model.processSample();
+        if (m_state == State::FadingOut)
+        {
+            for (int i = 0; i < n; ++i)
+                block[static_cast<size_t>(i)] *= static_cast<float>(m_fadeRemaining - i) / static_cast<float>(m_fadeSamples);
+            m_fadeRemaining -= n;
+            if (m_fadeRemaining <= 0)
+                finishFade();
+        }
+        else if (! m_model.isActive())
+        {
+            kill(); // release finished, or a staccato note choked itself
+        }
 
-        leftChan[i] += sample;
-        if (rightChan)
-            rightChan[i] += sample;
+        juce::FloatVectorOperations::add(output, block.data(), n);
+        output     += n;
+        numSamples -= n;
     }
-
-    if (!m_model.isActive())
-        clearCurrentNote();
 }

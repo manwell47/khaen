@@ -25,12 +25,28 @@ void GranularCrystallizer::reset()
 {
     m_capWritePos   = 0;
     m_delWritePos   = 0;
+    m_capFilled     = 0;
+    m_delFilled     = 0;
     m_frozenReadPos = 0.f;
     m_frozenSize    = 0;
     m_isFrozen      = false;
-    m_grainPhase    = 0.f;
-    m_grainReadCursor = 0;
-    m_fbLPL = m_fbLPR = 0.f;
+    m_grainSamples  = 0.f;
+    m_reverseHeads  = {};
+    m_shiftHeads    = {};
+    m_loopLow.fill(0.f);
+    m_loopHigh.fill(0.f);
+}
+
+void GranularCrystallizer::advanceCapture() noexcept
+{
+    m_capWritePos = (m_capWritePos + 1) % m_capBufSize;
+    m_capFilled   = juce::jmin(m_capBufSize, m_capFilled + 1);
+}
+
+void GranularCrystallizer::advanceDelay() noexcept
+{
+    m_delWritePos = (m_delWritePos + 1) % m_delBufSize;
+    m_delFilled   = juce::jmin(m_delBufSize, m_delFilled + 1);
 }
 
 void GranularCrystallizer::setParameters (const Parameters& p)
@@ -50,8 +66,9 @@ void GranularCrystallizer::triggerFreeze (bool on)
         for (int i = 0; i < loopSamples; ++i)
         {
             int idx = (m_capWritePos - loopSamples + i + m_capBufSize) % m_capBufSize;
-            m_frozenL[i] = m_capBufL[idx];
-            m_frozenR[i] = m_capBufR[idx];
+            const bool captured = loopSamples - i <= m_capFilled;
+            m_frozenL[i] = captured ? m_capBufL[idx] : 0.f;
+            m_frozenR[i] = captured ? m_capBufR[idx] : 0.f;
         }
         m_frozenReadPos = 0.f;
     }
@@ -59,123 +76,187 @@ void GranularCrystallizer::triggerFreeze (bool on)
 }
 
 //==============================================================================
-float GranularCrystallizer::readCircular (const std::vector<float>& buf,
-                                           int bufSize, int writePos,
-                                           float delaySamples) const
+float GranularCrystallizer::readDelayed (const std::vector<float>& buf, int bufSize, int filled,
+                                         int writePos, float delaySamples) noexcept
 {
-    if (bufSize <= 0) return 0.f;
+    const int   whole = static_cast<int>(delaySamples);
+    const float frac  = delaySamples - static_cast<float>(whole);
 
-    int intDelay = static_cast<int>(delaySamples);
-    float frac   = delaySamples - static_cast<float>(intDelay);
+    // The newest sample is one step behind the write position
+    if (whole < 1 || whole + 2 > filled)
+        return 0.f;
 
-    int idx0 = (writePos - intDelay) % bufSize;
-    if (idx0 < 0) idx0 += bufSize;
-    
-    int idx1 = (writePos - intDelay - 1) % bufSize;
-    if (idx1 < 0) idx1 += bufSize;
+    auto sample = [&](int delay)
+    {
+        const int i = writePos - delay;
+        return buf[static_cast<size_t>(i < 0 ? i + bufSize : i)];
+    };
 
-    return buf[idx0] * (1.f - frac) + buf[idx1] * frac;
+    const float y0 = sample(juce::jmax(1, whole - 1)), y1 = sample(whole), y2 = sample(whole + 1), y3 = sample(whole + 2);
+    const float c1 = 0.5f * (y2 - y0);
+    const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+    const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+    return ((c3 * frac + c2) * frac + c1) * frac + y1;
 }
 
-float GranularCrystallizer::pitchShift (const std::vector<float>& buf,
-                                         int bufSize, int readBase,
-                                         float pitchRatio, float phase) const
+float GranularCrystallizer::findAlignment (const std::vector<float>& left, const std::vector<float>& right, int bufSize, int filled,
+                                           int writePos, float currentDelay, float newDelay) const noexcept
 {
-    float rp  = static_cast<float>(readBase) + phase * pitchRatio;
+    const int range   = static_cast<int>(m_sampleRate / 60.0);              // one period of the lowest pitch to align
+    const int coarse  = juce::jmax(1, juce::roundToInt(m_sampleRate / 12000.0));
+    const int current = static_cast<int>(currentDelay), start = static_cast<int>(newDelay);
 
-    // Guard against NaN/inf read positions: casting those to int is undefined
-    // behaviour and can yield a negative index (out-of-bounds read -> crash).
-    if (!std::isfinite (rp))
-        rp = 0.0f;
-    else if (rp < 0.0f || rp >= static_cast<float>(bufSize))
-        rp = std::fmod (std::fmod (rp, static_cast<float>(bufSize)) + static_cast<float>(bufSize),
-                        static_cast<float>(bufSize));
+    if (juce::jmax(current, start + range + coarse) + range >= filled || current < 1 || start < 1)
+        return 0.f;
 
-    int   i0  = static_cast<int>(rp) % bufSize;
-    int   i1  = (i0 + 1) % bufSize;
-    float frac = rp - std::floor(rp);
-    return buf[i0] * (1.f - frac) + buf[i1] * frac;
+    auto sample = [&](int delay)
+    {
+        const int i = writePos - delay;
+        const auto index = static_cast<size_t>(i < 0 ? i + bufSize : i);
+        return left[index] + right[index];
+    };
+    // Normalised correlation over one range length, reading every `step` samples
+    auto match = [&](int offset, int step)
+    {
+        float xy = 0.f, yy = 1.0e-9f;
+        for (int j = 0; j < range; j += step)
+        {
+            const float y = sample(start + offset + j);
+            xy += sample(current + j) * y;
+            yy += y * y;
+        }
+        return xy / std::sqrt(yy);
+    };
+
+    int   best = 0;
+    float bestMatch = match(0, coarse);
+    for (int offset = coarse; offset <= range; offset += coarse)
+        if (const float m = match(offset, coarse); m > bestMatch)
+        {
+            bestMatch = m;
+            best = offset;
+        }
+
+    const int centre = best;
+    bestMatch = match(centre, 2);
+    for (int offset = juce::jmax(0, centre - coarse); offset <= centre + coarse; ++offset)
+        if (const float m = match(offset, 2); m > bestMatch)
+        {
+            bestMatch = m;
+            best = offset;
+        }
+
+    // Both heads also have to agree on the fraction of a sample
+    return static_cast<float>(best) + (currentDelay - static_cast<float>(current)) - (newDelay - static_cast<float>(start));
+}
+
+float GranularCrystallizer::nextGrainLength() noexcept
+{
+    const float target = juce::jlimit(32.f, 0.25f * static_cast<float>(juce::jmin(m_capBufSize, m_delBufSize)),
+                                      0.001f * m_params.grainSizeMs * static_cast<float>(m_sampleRate));
+    if (m_grainSamples <= 0.f)
+        m_grainSamples = target;
+    else
+        m_grainSamples += 0.0005f * (target - m_grainSamples); // glides, because a jump would click
+    return m_grainSamples;
 }
 
 //==============================================================================
 void GranularCrystallizer::processModeReverseEcho (float* L, float* R, int n)
 {
-    int grainSamples = static_cast<int>(m_params.grainSizeMs * 0.001 * m_sampleRate);
-    grainSamples = juce::jlimit(32, m_capBufSize / 2, grainSamples);
-
-    float delayFrac = m_params.delayMs * 0.001f * static_cast<float>(m_sampleRate);
+    const float feedback = juce::jlimit(0.f, kMaxLoopGain, m_params.feedback);
+    const float delay    = juce::jlimit(1.f, static_cast<float>(m_delBufSize - 3), 0.001f * m_params.delayMs * static_cast<float>(m_sampleRate));
 
     for (int i = 0; i < n; ++i)
     {
-        // Write input into capture buffer
-        m_capBufL[m_capWritePos] = L[i];
-        m_capBufR[m_capWritePos] = R[i];
+        const float dryL = L[i], dryR = R[i];
+        m_capBufL[static_cast<size_t>(m_capWritePos)] = dryL;
+        m_capBufR[static_cast<size_t>(m_capWritePos)] = dryR;
+        advanceCapture();
 
-        // Read a reversed grain from the capture buffer
-        // Phase goes 0→1 over grainSamples, but we read BACKWARDS
-        float phase = m_grainPhase / static_cast<float>(grainSamples);
-        float win   = 0.5f * (1.f - std::cos(juce::MathConstants<float>::twoPi * phase));
+        // Reading backwards at normal speed means falling behind the input by two samples per sample
+        const float grain   = nextGrainLength();
+        auto delayOf = [&](int head) { return 2.f + 2.f * grain * m_reverseHeads.phaseOf(head) + m_reverseHeads.offset[static_cast<size_t>(head)]; };
+        const float windowA = 0.5f - 0.5f * std::cos(juce::MathConstants<float>::twoPi * m_reverseHeads.phase);
+        const float delayA  = delayOf(0), delayB = delayOf(1);
 
-        int revIdx = (m_capWritePos - m_grainReadCursor + m_capBufSize) % m_capBufSize;
-        float grainL = m_capBufL[revIdx] * win;
-        float grainR = m_capBufR[revIdx] * win;
+        auto grainOf = [&](const std::vector<float>& buf)
+        {
+            return windowA * readDelayed(buf, m_capBufSize, m_capFilled, m_capWritePos, delayA)
+                 + (1.f - windowA) * readDelayed(buf, m_capBufSize, m_capFilled, m_capWritePos, delayB);
+        };
+        const float grainL = grainOf(m_capBufL), grainR = grainOf(m_capBufR);
 
-        m_grainReadCursor--;
-        if (m_grainReadCursor < 0) m_grainReadCursor = grainSamples;
+        if (const int started = m_reverseHeads.advance(1.f / grain); started >= 0)
+        {
+            auto& offset = m_reverseHeads.offset[static_cast<size_t>(started)];
+            offset = 0.f;
+            offset = findAlignment(m_capBufL, m_capBufR, m_capBufSize, m_capFilled, m_capWritePos, delayOf(1 - started), delayOf(started));
+        }
 
-        m_grainPhase++;
-        if (m_grainPhase >= grainSamples) m_grainPhase = 0.f;
+        const float echoL = readDelayed(m_delBufL, m_delBufSize, m_delFilled, m_delWritePos, delay);
+        const float echoR = readDelayed(m_delBufR, m_delBufSize, m_delFilled, m_delWritePos, delay);
+        m_delBufL[static_cast<size_t>(m_delWritePos)] = std::tanh(grainL + echoL * feedback);
+        m_delBufR[static_cast<size_t>(m_delWritePos)] = std::tanh(grainR + echoR * feedback);
+        advanceDelay();
 
-        // Write grain into delay buffer with feedback (soft-clipped to prevent explosion)
-        float fbL = readCircular(m_delBufL, m_delBufSize, m_delWritePos, delayFrac);
-        float fbR = readCircular(m_delBufR, m_delBufSize, m_delWritePos, delayFrac);
-
-        m_delBufL[m_delWritePos] = std::tanh(grainL + fbL * m_params.feedback);
-        m_delBufR[m_delWritePos] = std::tanh(grainR + fbR * m_params.feedback);
-
-        m_capWritePos = (m_capWritePos + 1) % m_capBufSize;
-        m_delWritePos = (m_delWritePos + 1) % m_delBufSize;
-
-        L[i] = L[i] + fbL * m_params.mix;
-        R[i] = R[i] + fbR * m_params.mix;
+        L[i] = dryL + echoL * m_params.mix;
+        R[i] = dryR + echoR * m_params.mix;
     }
 }
 
 //==============================================================================
 void GranularCrystallizer::processModePitchFeedback (float* L, float* R, int n)
 {
-    float pitchRatio = std::pow(2.f, m_params.pitchInterval / 12.f);
-    float delayFrac  = m_params.delayMs * 0.001f * static_cast<float>(m_sampleRate);
+    const float sampleRate = static_cast<float>(m_sampleRate);
+    const float feedback   = juce::jlimit(0.f, kMaxLoopGain, m_params.feedback);
+    const float ratio      = std::pow(2.f, m_params.pitchInterval / 12.f);
+    const float delay      = 0.001f * m_params.delayMs * sampleRate;
+
+    // Loop band: about 80 Hz to 7 kHz, 6 dB per octave
+    const float lowCoeff  = 1.f - std::exp(-juce::MathConstants<float>::twoPi * 80.f / sampleRate);
+    const float highCoeff = 1.f - std::exp(-juce::MathConstants<float>::twoPi * juce::jmin(7000.f, 0.4f * sampleRate) / sampleRate);
 
     for (int i = 0; i < n; ++i)
     {
-        // Write dry input to capture buffer
-        m_capBufL[m_capWritePos] = L[i];
-        m_capBufR[m_capWritePos] = R[i];
+        const float dryL = L[i], dryR = R[i];
 
-        // Read delayed feedback and pitch-shift it
-        float fbL = readCircular(m_delBufL, m_delBufSize, m_delWritePos, delayFrac);
-        float fbR = readCircular(m_delBufR, m_delBufSize, m_delWritePos, delayFrac);
+        // A read head whose delay changes by (1 - ratio) per sample plays at `ratio` times the speed.
+        // Both heads sweep one grain around the delay time.
+        const float grain   = nextGrainLength();
+        const float nearest = juce::jmax(2.f, delay - 0.5f * grain);
+        auto delayOf = [&](int head) { return nearest + grain * m_shiftHeads.phaseOf(head) + m_shiftHeads.offset[static_cast<size_t>(head)]; };
+        const float windowA = 0.5f - 0.5f * std::cos(juce::MathConstants<float>::twoPi * m_shiftHeads.phase);
+        const float delayA  = delayOf(0), delayB = delayOf(1);
 
-        // Pitch-shift feedback signal
-        m_grainPhase += 1.f;
-        float psL = pitchShift(m_delBufL, m_delBufSize, m_delWritePos,
-                               pitchRatio, m_grainPhase / m_sampleRate);
-        float psR = pitchShift(m_delBufR, m_delBufSize, m_delWritePos,
-                               pitchRatio, m_grainPhase / m_sampleRate);
+        auto shifted = [&](const std::vector<float>& buf)
+        {
+            return windowA * readDelayed(buf, m_delBufSize, m_delFilled, m_delWritePos, delayA)
+                 + (1.f - windowA) * readDelayed(buf, m_delBufSize, m_delFilled, m_delWritePos, delayB);
+        };
+        const std::array<float, 2> wet { shifted(m_delBufL), shifted(m_delBufR) };
 
-        // LP smooth feedback to prevent runaway
-        m_fbLPL = 0.995f * m_fbLPL + 0.005f * psL;
-        m_fbLPR = 0.995f * m_fbLPR + 0.005f * psR;
+        // The output of the shifter goes back into the delay
+        std::array<float, 2> loop;
+        for (size_t ch = 0; ch < 2; ++ch)
+        {
+            m_loopLow[ch]  += lowCoeff * (wet[ch] - m_loopLow[ch]);
+            m_loopHigh[ch] += highCoeff * (wet[ch] - m_loopLow[ch] - m_loopHigh[ch]);
+            loop[ch] = feedback * m_loopHigh[ch];
+        }
+        m_delBufL[static_cast<size_t>(m_delWritePos)] = std::tanh(dryL + loop[0]);
+        m_delBufR[static_cast<size_t>(m_delWritePos)] = std::tanh(dryR + loop[1]);
+        advanceDelay();
 
-        m_delBufL[m_delWritePos] = std::tanh(L[i] + m_fbLPL * m_params.feedback);
-        m_delBufR[m_delWritePos] = std::tanh(R[i] + m_fbLPR * m_params.feedback);
+        if (const int started = m_shiftHeads.advance((1.f - ratio) / grain); started >= 0)
+        {
+            auto& offset = m_shiftHeads.offset[static_cast<size_t>(started)];
+            offset = 0.f;
+            offset = findAlignment(m_delBufL, m_delBufR, m_delBufSize, m_delFilled, m_delWritePos, delayOf(1 - started), delayOf(started));
+        }
 
-        m_capWritePos = (m_capWritePos + 1) % m_capBufSize;
-        m_delWritePos = (m_delWritePos + 1) % m_delBufSize;
-
-        L[i] = L[i] + fbL * m_params.mix;
-        R[i] = R[i] + fbR * m_params.mix;
+        L[i] = dryL + wet[0] * m_params.mix;
+        R[i] = dryR + wet[1] * m_params.mix;
     }
 }
 
@@ -184,9 +265,11 @@ void GranularCrystallizer::processModeGlitchedFreeze (float* L, float* R, int n)
 {
     // Always capture to buffer (so we have fresh material to freeze)
     for (int i = 0; i < n; ++i)
-        m_capBufL[m_capWritePos] = L[i],
-        m_capBufR[m_capWritePos] = R[i],
-        m_capWritePos = (m_capWritePos + 1) % m_capBufSize;
+    {
+        m_capBufL[m_capWritePos] = L[i];
+        m_capBufR[m_capWritePos] = R[i];
+        advanceCapture();
+    }
 
     // Apply freeze trigger if set in params
     if (m_params.freezeGate != m_isFrozen)

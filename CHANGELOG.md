@@ -7,6 +7,68 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [1.1.0] — 2026-12-29
+
+A new version of the sound engine and of the window. In short:
+
+- **Reliable**: no more hanging notes, lost voices, or instances affecting each other.
+- **Light**: about 20 times less CPU, with no memory allocation or locks on the audio thread.
+- **Honest controls**: every knob now has an audible effect, checked by a test.
+- **New window**: vector, resizable and with the correct Lao name, ແຄນ.
+- **New license**: GNU AGPL-3.0, as JUCE 8 requires without a commercial license.
+
+Projects saved with 1.0.1 keep their parameter values, but they will sound different: the timbre, the levels and the
+pitch bend range have changed.
+
+### Fixed
+
+- Notes no longer hang when a keyswitch (C1-B1) arrives while they are being released.
+  CC 123 always stops every note and lets the effect tails decay; CC 120 cuts the tails too.
+- Voices are no longer lost each time the host restarts audio; before, the plugin ended up silent.
+- The 17th note now sounds: it takes over the oldest voice after a 4 ms fade-out.
+- Two instances no longer affect each other's breathing.
+- Opening the editor no longer changes the reverb, and reverb presets work with the editor closed.
+- The active preset is saved and restored with the project.
+- Switches such as the effect bypasses always report on or off to the host, also after reopening a project.
+- No memory allocation or locks in audio and MIDI processing, MIDI Learn included.
+- Low velocities are now soft: velocity 1 used to play almost as loud as 100.
+- Breath Speed, Lip Damping, Bore Reflection, the Resonance macro and the delay's HF Damping and
+  Ping-Pong had no audible effect, or almost none. They work now.
+- Crystallizer: Reverse Echo keeps the original pitch, and Pitch Feedback really feeds the shifted
+  sound back into its delay.
+- A tapped tempo is no longer overwritten by the host tempo, and presets keep their delay times.
+- The automatic drone no longer starts with intervals such as B-C.
+
+### Changed
+
+- New plugin window, drawn entirely with vectors: resizable from 75 % to 150 %, with bamboo pipes that
+  show the sounding and waxed notes, a stereo peak meter and a limiter light. Every parameter has a control.
+- Knobs: `Shift` for fine adjustment, double-click to reset, and a bubble with the value and its unit.
+- The pitch wheel now bends the whole chord by ±2 semitones (new `pitchBendRange` parameter,
+  1 to 48). ±48 semitones applies only to MPE controllers that announce themselves as such.
+- Levels recalibrated: the instrument is quieter than 1.0.1, chords most of all.
+- The sound engine uses about 20 times less CPU: 16 voices went from 78 % to 3.4 % of one core at
+  48 kHz, and from 155 % to 6.7 % at 96 kHz, on the development machine.
+- Blowing harder adds a light asymmetric saturation, and held notes swell by about 2 dB.
+- Delay Sync is off by default.
+- The project's license is now the GNU AGPL-3.0 instead of MIT, to match JUCE 8 in the distributed binaries.
+- Release builds link the MSVC runtime statically and no longer need the Visual C++ Redistributable.
+- The README describes the engine as it is: additive synthesis with saturation, pipe resonances and formant filters.
+
+### Added
+
+- Output peak limiter with a -0.3 dBFS ceiling.
+- The 10 factory presets are exposed to the host as programs.
+- `THIRD_PARTY_LICENSES.md`, with the notices of JUCE, the libraries inside it and the Noto fonts.
+- Drone selector: Off, Auto or Wax (Latch). Wax memorises up to two notes and sounds them only while there is air (keys, sustain pedal or CC 2); *Clear* removes them.
+
+### Removed
+
+- The four visualizer modes and the background picture, replaced by the new window.
+- Auto-Riff. Projects that automated it lose only that automation.
+
+---
+
 ## [1.0.1] — 2026-11-08
 
 Stability release. Fixes a hard crash on the first played note for users whose CPU does not
@@ -56,8 +118,8 @@ implement AVX2, plus two latent audio-thread hazards found while investigating i
 
 First public release.
 
-- 16-voice MPE polyphonic free-reed physical model: Hunt-Crossley tongue contact, continuous
-  respiratory cycle (exhale / inhale), vocal-tract formants, chiff noise.
+- 16-voice MPE polyphonic free-reed synthesizer: tongue articulations, continuous respiratory cycle
+  (exhale / inhale), vocal-tract formants, chiff noise.
 - Effects chain: Tape Delay → Harmonizer → Granular Crystallizer → Reverb engine with five Laos
   location presets.
 - Spectral analyzer with **Aurora** RTA and 2D vector modes (Aero-Vectorial, Reed Matrix) plus a

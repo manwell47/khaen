@@ -1,7 +1,9 @@
 """
 khaen_prototype.py — Prototipo portátil del sintetizador Khaen
 =============================================================
-Implementa el modelo físico de caña libre (Digital Waveguide) en Python puro.
+Experimento independiente y anterior al plugin: una caña no lineal acoplada a dos líneas
+de retardo (ida y vuelta por el tubo), en Python puro. NO es el motor del VST3/Standalone,
+que usa síntesis aditiva con filtros de formantes (Source/DSP/FreeReedModel).
 Requiere solo: numpy, scipy, sounddevice (o simpleaudio)
 
 Instalación rápida:
@@ -50,13 +52,13 @@ PRESETS = [
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  MOTOR DSP — Digital Waveguide Free Reed Model
+#  MOTOR DEL PROTOTIPO — caña no lineal y dos líneas de retardo
 # ══════════════════════════════════════════════════════════════════════════════
 
 class FreeReedModel:
     """
-    Modelo físico de caña libre con resonador de tubo cilíndrico.
-    Basado en Digital Waveguide Synthesis (Julius O. Smith III).
+    Caña libre con resonador de tubo cilíndrico, simulado con dos líneas de retardo.
+    Solo lo usa este prototipo, no el plugin.
     """
 
     def __init__(self, sample_rate: int = SAMPLE_RATE):
@@ -81,7 +83,7 @@ class FreeReedModel:
         self._frac_delay     = 0.0
 
     def set_pitch(self, midi_note: float):
-        """Convierte MIDI note → delay del waveguide."""
+        """Convierte nota MIDI → longitud de las líneas de retardo."""
         freq = 440.0 * (2.0 ** ((midi_note - 69.0) / 12.0))
         self._delay_samples = max(4.0, self.sr / freq - 2.0)
         self._frac_delay    = self._delay_samples % 1.0
