@@ -9,7 +9,7 @@ Instrumento virtual basado en el khaen tradicional de Laos (**ແຄນ**). Moto
 4. **Cierre de fase:** ejecuta toda la suite de tests, verifica que `git status` no contiene artefactos generados (PNG/WAV/build), actualiza las casillas `[x]` en `docs/PLAN_V1.1.md` y crea un commit limpio.
 
 ## Invariantes del proyecto (nunca violar)
-- **Grafía correcta:** el nombre en alfabeto lao es **ແຄນ**. Jamás usar `ଖେນ` (alfabeto oriya).
+- **Grafía correcta:** el nombre en alfabeto lao es **ແຄນ**, siempre y únicamente. Jamás usar las variantes con caracteres oriya `ଖେନ` (oriya completo) ni `ଖେນ` (oriya con `ນ` lao final), ni el tailandés `แคน` como nombre o marca del instrumento.
 - **Documentación honesta:** el `README.md` y los comentarios solo describen lo que existe y se ejecuta en el código. Prohibido documentar algoritmos no implementados (p. ej., guías de onda digitales, filtros Thiran o colisión Hunt-Crossley).
 - **Licencia:** el proyecto enlaza JUCE 8 (AGPLv3 sin licencia comercial). Mantener coherencia legal entre código fuente, binarios distribuidos y `LICENSE`.
 - **Repositorio limpio:** ningún test ni script puede sobrescribir imágenes, WAVs o archivos versionados dentro del repo.

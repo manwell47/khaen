@@ -21,7 +21,7 @@ paths:
   - Acento secundario: `#C84B31` (laca bermellón, reservado a clip/GR y estado activo de Dron/Wax)
   - Texto primario: `#F2ECE1` | Texto secundario: `#9C9387`
 - **Tipografía y marca:**
-  - Mostrar **KHAEN** junto a **ແຄນ** (lao). Nunca `ଖେນ`.
+  - Mostrar **KHAEN** junto a **ແຄນ** (lao). Nunca las variantes oriya `ଖେନ` / `ଖେນ` ni el tailandés `แคน`.
   - Incrustar las fuentes en `BinaryData` para consistencia entre sistemas operativos.
 - **Layout y escalado:**
   - Ventana base `960 × 560 px`, redimensionable proporcionalmente (`75 %` a `150 %`) sin solapamientos.

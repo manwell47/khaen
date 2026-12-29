@@ -1,6 +1,9 @@
 ---
 paths:
   - "Source/DSP/**"
+  - "Source/FX/**"
+  - "Source/MIDI/**"
+  - "Source/Presets/**"
   - "Source/*Processor*"
   - "Source/*Voice*"
 ---

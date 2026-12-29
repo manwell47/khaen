@@ -31,7 +31,7 @@
 
 ## Fase 3: Rediseño Estético y UI Vectorial (P2)
 - [ ] Crear `KhaenTheme.h` y `KhaenLookAndFeel` 100 % vectorial + fuentes incrustadas en `BinaryData`
-- [ ] Corregir grafía a **ແຄນ** en UI, iconos y recursos (eliminar `ଖେນ`)
+- [ ] Corregir grafía a **ແຄນ** en UI, iconos y recursos (eliminar las variantes oriya `ଖେନ` / `ଖେນ` y el tailandés `แคน` como nombre/marca)
 - [ ] Reconstruir layout `960 × 560` redimensionable (`75 %`–`150 %`): Header, Engine, Tubos de Bambú/Onda, FX
 - [ ] Implementar `KhaenKnob` unificado, medidor estéreo + LED de GR y bypass reales de FX
 - [ ] Generar renders PNG temporales a `75 %`, `100 %` y `150 %` + test de 20 ciclos abrir/cerrar sin fugas ni mutación de estado
