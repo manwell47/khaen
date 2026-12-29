@@ -23,9 +23,10 @@
  *   Off:  nothing.
  *   Auto: active while two keys exactly 5, 7 or 12 semitones apart are held, once both have
  *         been down for 150 ms.
- *   Wax:  like the wax that khaen players press on a finger hole. The first two notes held for
- *         150 ms are waxed; later notes play normally over them. A waxed reed still needs air: it
- *         sounds while any key is down, a sustain pedal is down or CC 2 / CC 11 is up. When the air
+ *   Wax:  like the wax that khaen players press on a finger hole. The first two keys held for
+ *         150 ms are waxed, however short their sound is (staccato); later notes play normally over
+ *         them. A waxed reed still needs air: it sounds while any key is down, a sustain pedal is
+ *         down or CC 2 is up. CC 11 does not count: hosts often leave it at 127. When the air
  *         stops it hangs on for 400 ms, to bridge the gaps of a melody, and then releases. The wax
  *         stays on for the next phrase until it is cleared or the mode changes. CC 120 / CC 123
  *         silence the drone but leave the wax.
@@ -38,7 +39,7 @@ public:
     static constexpr float kDroneHoldMs = 150.f;
     static constexpr int   kMaxWaxedNotes = 2;
     static constexpr float kWaxHangMs = 400.f;
-    static constexpr int   kAirThreshold = 10;   // CC 2 / CC 11 values from here on count as blowing
+    static constexpr int   kAirThreshold = 10;   // CC 2 values from here on count as blowing
 
     enum class DroneMode { Off = 0, Auto, Wax };
 
@@ -88,8 +89,18 @@ private:
         float timbre    = 0.5f;
         bool  sustain   = false;
         bool  sostenuto = false;
-        bool  breath     = false; // CC 2 is up
-        bool  expression = false; // CC 11 is up
+        bool  breath    = false; // CC 2 is up
+    };
+
+    /** A physical key. Its voice may end long before it goes up (staccato, voice stealing). */
+    struct Key
+    {
+        KhaenVoice::Note note;          // as it was struck
+        juce::uint16 channels = 0;      // one bit for each MIDI channel that holds it down
+        int  heldSamples = 0;
+        bool mayBeWaxed  = false;       // false for the keys that were down when the wax was cleared
+
+        bool isDown() const noexcept { return channels != 0; }
     };
 
     void handleMidiMessage (const juce::MidiMessage& m);
@@ -97,6 +108,8 @@ private:
     void noteOn (int channel, int note, float velocity);
     void noteOff (int channel, int note);
     KhaenVoice* startVoice (const KhaenVoice::Note& note);
+    void pressKey (const KhaenVoice::Note& note) noexcept;
+    void releaseKey (int channel, int note) noexcept;
     void allNotesOff();
     void allSoundOff();
     void resetControllers (int channel);
@@ -164,6 +177,7 @@ private:
     FreeReedModel::BreathState m_breath;
     std::array<std::unique_ptr<KhaenVoice>, kNumVoices> m_voices; // created once, in the constructor
     std::array<Channel, 16> m_channels;
+    std::array<Key, 128> m_keys;      // by note number, without the keyswitches
     juce::MPEZoneLayout m_zones;
 
     juce::uint64 m_noteCounter   = 0;

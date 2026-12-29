@@ -36,6 +36,7 @@ void KhaenSynthesiser::reset()
         voice->kill();
 
     m_channels.fill({});
+    m_keys.fill({});
     m_breath.phase.store(0.f, std::memory_order_relaxed);
     m_breath.sustainedBass.store(false, std::memory_order_relaxed);
     m_breath.swell.store(1.f, std::memory_order_relaxed);
@@ -156,8 +157,8 @@ void KhaenSynthesiser::setDroneMode (DroneMode mode)
 
     m_droneMode = mode;
     clearWax();
-    for (auto& voice : m_voices)
-        voice->mayBeWaxed = true; // entering Wax catches the keys that are already down
+    for (auto& key : m_keys)
+        key.mayBeWaxed = true; // entering Wax catches the keys that are already down
 }
 
 bool KhaenSynthesiser::isDroneIntervalHeld() const noexcept
@@ -181,6 +182,9 @@ void KhaenSynthesiser::updateDrone (int numSamples) noexcept
     for (auto& voice : m_voices)
         if (voice->isHeld() && voice->keyDown)
             voice->heldSamples = juce::jmin(m_droneHold, voice->heldSamples + numSamples);
+    for (auto& key : m_keys)
+        if (key.isDown())
+            key.heldSamples = juce::jmin(m_droneHold, key.heldSamples + numSamples);
 
     if (m_droneMode == DroneMode::Wax)
         updateWax(numSamples);
@@ -220,16 +224,15 @@ void KhaenSynthesiser::waxHeldNotes() noexcept
 {
     while (m_numWaxed < kMaxWaxedNotes)
     {
-        const KhaenVoice* oldest = nullptr;
-        for (auto& voice : m_voices)
-            if (voice->isHeld() && voice->keyDown && voice->mayBeWaxed && voice->heldSamples >= m_droneHold
-                && ! isWaxed(voice->getNote().number)
-                && (oldest == nullptr || voice->getNote().order < oldest->getNote().order))
-                oldest = voice.get();
+        const Key* oldest = nullptr;
+        for (const auto& key : m_keys)
+            if (key.isDown() && key.mayBeWaxed && key.heldSamples >= m_droneHold && ! isWaxed(key.note.number)
+                && (oldest == nullptr || key.note.order < oldest->note.order))
+                oldest = &key;
 
         if (oldest == nullptr)
             return;
-        m_wax[static_cast<size_t>(m_numWaxed++)] = oldest->getNote();
+        m_wax[static_cast<size_t>(m_numWaxed++)] = oldest->note;
     }
 }
 
@@ -270,8 +273,8 @@ void KhaenSynthesiser::clearWax() noexcept
 {
     m_numWaxed = 0;
     m_waxHang  = 0;
-    for (auto& voice : m_voices)
-        voice->mayBeWaxed = false; // or the keys still down would be waxed again at once
+    for (auto& key : m_keys)
+        key.mayBeWaxed = false; // or the keys still down would be waxed again at once
     releaseWaxedReeds();
 }
 
@@ -279,6 +282,7 @@ void KhaenSynthesiser::silenceWax() noexcept
 {
     for (auto& voice : m_voices)
         voice->waxed = false;
+    m_keys.fill({}); // after a panic message the host may never send the note offs
     m_waxHang   = 0;
     m_waxAttack = false;
     m_waxMuted  = true; // a pedal or controller that is still up must not start the drone again
@@ -286,11 +290,11 @@ void KhaenSynthesiser::silenceWax() noexcept
 
 bool KhaenSynthesiser::isAirFlowing() const noexcept
 {
-    for (auto& voice : m_voices)
-        if (voice->isHeld() && voice->keyDown)
+    for (const auto& key : m_keys)
+        if (key.isDown())
             return true;
     for (const auto& c : m_channels)
-        if (c.sustain || c.breath || c.expression)
+        if (c.sustain || c.breath)
             return true;
     return false;
 }
@@ -393,8 +397,7 @@ void KhaenSynthesiser::handleController (int channel, int number, int value)
 
     switch (number)
     {
-        case 2:   state(channel).breath     = value >= kAirThreshold; break;
-        case 11:  state(channel).expression = value >= kAirThreshold; break;
+        case 2:   state(channel).breath = value >= kAirThreshold; break;
         case 64:  setSustain(channel, value >= 64);    break;
         case 66:  setSostenuto(channel, value >= 64);  break;
         case 70:  setPressure(channel, juce::MPEValue::from7BitInt(value).asUnsignedFloat()); break;
@@ -442,12 +445,12 @@ void KhaenSynthesiser::noteOn (int channel, int note, float velocity)
         n.timbre   = state(channel).timbre;
     }
 
+    pressKey(n);
     auto* voice = startVoice(n);
     if (voice == nullptr)
         return;
 
-    voice->keyDown    = true;
-    voice->mayBeWaxed = true;
+    voice->keyDown = true;
 
     if (m_droneMode == DroneMode::Wax)
     {
@@ -475,13 +478,30 @@ KhaenVoice* KhaenSynthesiser::startVoice (const KhaenVoice::Note& note)
         return nullptr;
     }
 
-    voice->keyDown = voice->sostenutoHeld = voice->waxed = voice->mayBeWaxed = false;
+    voice->keyDown = voice->sostenutoHeld = voice->waxed = false;
     voice->heldSamples = 0;
     return voice;
 }
 
+void KhaenSynthesiser::pressKey (const KhaenVoice::Note& note) noexcept
+{
+    auto& key = m_keys[static_cast<size_t>(note.number)];
+    const auto channel = static_cast<juce::uint16>(1 << (note.channel - 1));
+    if ((key.channels & ~channel) == 0) // if another channel holds it too (MPE), its time keeps counting
+        key = { note, 0, 0, true };
+    key.channels |= channel;
+}
+
+void KhaenSynthesiser::releaseKey (int channel, int note) noexcept
+{
+    auto& key = m_keys[static_cast<size_t>(note)];
+    key.channels &= static_cast<juce::uint16>(~(1 << (channel - 1)));
+}
+
 void KhaenSynthesiser::noteOff (int channel, int note)
 {
+    releaseKey(channel, note);
+
     bool channelInUse = false;
     for (auto& voice : m_voices)
     {
@@ -527,7 +547,7 @@ void KhaenSynthesiser::resetControllers (int channel)
     setSostenuto(channel, false);
     setBend(channel, 0.f);
     setPressure(channel, 0.f);
-    state(channel).breath = state(channel).expression = false;
+    state(channel).breath = false;
 }
 
 //==============================================================================

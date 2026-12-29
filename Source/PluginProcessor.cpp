@@ -342,8 +342,10 @@ void KhaenAudioProcessor::releaseResources()
 void KhaenAudioProcessor::silenceVoices()
 {
     m_synth.reset();
-    m_heldNotes.fill(false);
-    m_activeNoteNumber.store(-1.f, std::memory_order_relaxed);
+    for (auto& peak : m_outputPeaks)
+        peak.store(0.f, std::memory_order_relaxed);
+    for (auto& sample : m_recentOutput)
+        sample.store(0.f, std::memory_order_relaxed);
 }
 
 void KhaenAudioProcessor::resetEffects()
@@ -533,26 +535,13 @@ void KhaenAudioProcessor::trackMidi (const juce::MidiBuffer& midi)
                 m_lastKeyswitchNote.store(note, std::memory_order_relaxed);
                 m_lastKeyswitchVel.store(msg.getFloatVelocity(), std::memory_order_relaxed);
                 m_keyswitchPulseFlash.store(1.0f, std::memory_order_relaxed);
-                continue;
             }
-
-            m_heldNotes[static_cast<size_t>(note)] = true;
-            m_activeNoteNumber.store(static_cast<float>(note), std::memory_order_relaxed);
-        }
-        else if (msg.isNoteOff())
-        {
-            m_heldNotes[static_cast<size_t>(msg.getNoteNumber())] = false;
-        }
-        else if (msg.isAllNotesOff())
-        {
-            m_heldNotes.fill(false); // the effects keep running, so their tails decay naturally
         }
         else if (msg.isAllSoundOff())
         {
-            m_heldNotes.fill(false);
             startTailFade(20.f);
         }
-        else if (msg.isController())
+        else if (msg.isController() && ! msg.isAllNotesOff()) // CC 123: the effects keep running, so their tails decay naturally
         {
             m_midiCCManager.handleMidiCC(msg.getChannel(), msg.getControllerNumber(), static_cast<float>(msg.getControllerValue()));
         }
@@ -667,40 +656,32 @@ void KhaenAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     buffer.applyGain(masterGain);
     m_limiter.process(buffer);
 
-    // 4. Update visualizer ring buffer & RMS
-    const float* chanL = buffer.getReadPointer(0);
-    float rmsAccum = 0.f;
-
-    for (int i = 0; i < buffer.getNumSamples(); ++i)
+    // 4. Levels and waveform for the display
+    const int numSamples = buffer.getNumSamples();
+    const float fall = juce::Decibels::decibelsToGain(-24.f * static_cast<float>(numSamples / m_sampleRate));
+    for (int ch = 0; ch < 2; ++ch)
     {
-        float s = chanL[i];
-        rmsAccum += s * s;
-
-        int wp = (m_visWritePos.load() + 1) % kVisBufSize;
-        m_visBuf[wp] = s;
-        m_visWritePos.store(wp);
+        auto& peak = m_outputPeaks[static_cast<size_t>(ch)];
+        const float level = buffer.getMagnitude(juce::jmin(ch, buffer.getNumChannels() - 1), 0, numSamples);
+        peak.store(juce::jmax(level, peak.load(std::memory_order_relaxed) * fall), std::memory_order_relaxed);
     }
 
-    // Push stereo buffer into high-resolution spectral analyzer
-    m_spectralAnalyzer.pushAudioBlock(buffer.getArrayOfReadPointers(), buffer.getNumChannels(), buffer.getNumSamples());
+    const float* left = buffer.getReadPointer(0);
+    auto end = m_recentEnd.load(std::memory_order_relaxed);
+    for (int i = 0; i < numSamples; ++i)
+        m_recentOutput[end++ % kRecentSize].store(left[i], std::memory_order_relaxed);
+    m_recentEnd.store(end, std::memory_order_release);
 
-    rmsAccum = std::sqrt(rmsAccum / buffer.getNumSamples());
-    m_outputRms.store(rmsAccum);
-
-    if (rmsAccum < 0.0005f)
-        m_activeNoteNumber.store(-1.f, std::memory_order_relaxed);
+    m_isMpeActive.store(m_synth.isMpeActive(), std::memory_order_relaxed);
 }
 
 //==============================================================================
-float KhaenAudioProcessor::getVisualizerSample() noexcept
+void KhaenAudioProcessor::copyRecentOutput (float* destination, int numSamples) const noexcept
 {
-    int rp = m_visReadPos.load();
-    int wp = m_visWritePos.load();
-    if (rp == wp) return 0.f;
-
-    int nextRp = (rp + 1) % kVisBufSize;
-    m_visReadPos.store(nextRp);
-    return m_visBuf[nextRp];
+    jassert(numSamples <= kMaxRecentOutput);
+    auto pos = m_recentEnd.load(std::memory_order_acquire) - static_cast<juce::uint32>(numSamples);
+    for (int i = 0; i < numSamples; ++i)
+        destination[i] = m_recentOutput[pos++ % kRecentSize].load(std::memory_order_relaxed);
 }
 
 bool KhaenAudioProcessor::consumeMidiActivity() noexcept

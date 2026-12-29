@@ -9,7 +9,6 @@
 #include "Presets/PresetManager.h"
 #include "MIDI/MidiCCManager.h"
 #include "MIDI/RealtimeParameterBridge.h"
-#include "DSP/SpectralAnalyzer.h"
 
 //==============================================================================
 /** Returns the musical interval description for a given semitone shift */
@@ -87,8 +86,8 @@ public:
     /** Load a preset by index (thread-safe via message thread) */
     void loadPreset (int index);
 
-    /** Get the current output RMS level (for VU meter) */
-    float getOutputRms() const noexcept { return m_outputRms.load(); }
+    /** Peak level of an output channel (0 = left, 1 = right) as linear gain, falling 24 dB per second. Lock-free. */
+    float getOutputPeak (int channel) const noexcept { return m_outputPeaks[static_cast<size_t>(channel)].load(std::memory_order_relaxed); }
 
     /** Limiter gain reduction in the last block, in positive dB (0 = idle). Lock-free. */
     float getGainReductionDb() const noexcept { return m_limiter.getGainReductionDb(); }
@@ -96,11 +95,13 @@ public:
     /** Peak level in the last block just before the limiter, in dBFS. Lock-free. */
     float getPreLimiterPeakDb() const noexcept { return m_limiter.getInputPeakDb(); }
 
-    /** Get raw audio sample for waveform visualizer (ring buffer) */
-    float getVisualizerSample() noexcept;
+    /** Copies the last samples of the left output channel for the waveform display. Lock-free.
+        At most kMaxRecentOutput samples. */
+    void copyRecentOutput (float* destination, int numSamples) const noexcept;
+    static constexpr int kMaxRecentOutput = 2048;
 
-    /** Get instantaneous detected/active MIDI note number (-1.f if none) */
-    float getActiveNoteNumber() const noexcept { return m_activeNoteNumber.load(); }
+    /** True while an MPE controller has set up its zones. Lock-free. */
+    bool isMpeActive() const noexcept { return m_isMpeActive.load(std::memory_order_relaxed); }
 
     /** Get instantaneous global breath cycle phase and inhale/exhale direction */
     float getBreathPhase() const noexcept { return m_synth.getBreathState().phase.load(std::memory_order_relaxed); }
@@ -124,26 +125,6 @@ public:
     /** Tapped tempo if there is one, host tempo otherwise. */
     float getCurrentBpm() const noexcept { return m_currentBpm.load(std::memory_order_relaxed); }
     float getTapFlash() const noexcept { return m_tapFlash.load(std::memory_order_relaxed); }
-
-    /** Returns true if the instrument is actively being played or producing sound */
-    bool isInstrumentActive() const noexcept
-    {
-        return m_activeNoteNumber.load(std::memory_order_relaxed) >= 0.f
-            || m_outputRms.load(std::memory_order_relaxed) > 0.001f
-            || m_keyswitchPulseFlash.load(std::memory_order_relaxed) > 0.02f;
-    }
-
-    /** Access real-time spectral analyzer engine */
-    SpectralAnalyzer& getSpectralAnalyzer() noexcept { return m_spectralAnalyzer; }
-    const SpectralAnalyzer& getSpectralAnalyzer() const noexcept { return m_spectralAnalyzer; }
-
-    /** Check if a specific MIDI note is currently held down */
-    bool isMidiNoteHeld (int note) const noexcept
-    {
-        if (note >= 0 && note < 128)
-            return m_heldNotes[static_cast<size_t>(note)];
-        return false;
-    }
 
     /** Consume MIDI activity flag for LED indicator (lock-free) */
     bool consumeMidiActivity() noexcept;
@@ -184,15 +165,13 @@ private:
     PresetManager        m_presetManager;
     OutputLimiter        m_limiter;
     MidiCCManager        m_midiCCManager { m_parameterBridge };
-    SpectralAnalyzer     m_spectralAnalyzer;
 
-    // Visualizer ring buffer (lock-free)
-    static constexpr int kVisBufSize = 4096;
-    std::array<float, kVisBufSize> m_visBuf {};
-    std::atomic<int>   m_visWritePos { 0 };
-    std::atomic<int>   m_visReadPos  { 0 };
-    std::atomic<float> m_outputRms   { 0.f };
-    std::atomic<float> m_activeNoteNumber { -1.f };
+    // For the display: the audio thread writes, the editor only reads
+    static constexpr int kRecentSize = 2 * kMaxRecentOutput; // power of two
+    std::array<std::atomic<float>, kRecentSize> m_recentOutput {};
+    std::atomic<juce::uint32> m_recentEnd { 0 };             // samples written so far, wraps around
+    std::array<std::atomic<float>, 2> m_outputPeaks {};
+    std::atomic<bool>  m_isMpeActive { false };
     std::atomic<float> m_keyswitchPulseFlash { 0.f };
     std::atomic<int>   m_lastKeyswitchNote   { -1 };
     std::atomic<float> m_lastKeyswitchVel    { 0.f };
@@ -203,9 +182,6 @@ private:
     std::atomic<float> m_tapFlash { 0.f };
     std::vector<double> m_tapTimes;
     juce::CriticalSection m_tapLock;
-
-    // Keys held down, for the display
-    std::array<bool, 128> m_heldNotes {};
 
     // Effect tails after All Sound Off: the wet signal fades out, then the effects are emptied
     juce::AudioBuffer<float> m_dryBuffer;

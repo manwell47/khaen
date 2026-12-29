@@ -29,6 +29,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- New plugin window, drawn entirely with vectors: resizable from 75 % to 150 %, with bamboo pipes that
+  show the sounding and waxed notes, a stereo peak meter and a limiter light. Every parameter has a control.
+- Knobs: `Shift` for fine adjustment, double-click to reset, and a bubble with the value and its unit.
 - The pitch wheel now bends the whole chord by ±2 semitones (new `pitchBendRange` parameter,
   1 to 48). ±48 semitones applies only to MPE controllers that announce themselves as such.
 - Levels recalibrated: the instrument is quieter than 1.0.1, chords most of all.
@@ -40,10 +43,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Output peak limiter with a -0.3 dBFS ceiling.
-- Drone selector: Off, Auto or Wax (Latch). Wax memorises up to two notes and sounds them only while there is air (keys, sustain pedal, CC 2 or CC 11).
+- Drone selector: Off, Auto or Wax (Latch). Wax memorises up to two notes and sounds them only while there is air (keys, sustain pedal or CC 2); *Clear* removes them.
 
 ### Removed
 
+- The four visualizer modes and the background picture, replaced by the new window.
 - Auto-Riff. Projects that automated it lose only that automation.
 
 ---

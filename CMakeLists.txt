@@ -13,7 +13,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(MSVC)
-    add_compile_options(/FS)
+    add_compile_options(/FS /utf-8)
 endif()
 
 # ─── Fetch JUCE 8 ──────────────────────────────────────────────────────────────
@@ -60,11 +60,23 @@ target_sources(Khaen PRIVATE
     Source/PluginEditor.h
     
     # UI
-    Source/UI/CustomKnob.cpp
-    Source/UI/CustomKnob.h
-    Source/UI/WaveVisualizer.cpp
-    Source/UI/WaveVisualizer.h
-    Source/UI/MidiLed.h
+    Source/UI/KhaenTheme.h
+    Source/UI/KhaenLookAndFeel.cpp
+    Source/UI/KhaenLookAndFeel.h
+    Source/UI/UiContext.h
+    Source/UI/KhaenKnob.cpp
+    Source/UI/KhaenKnob.h
+    Source/UI/SegmentedChoice.h
+    Source/UI/ParameterControls.h
+    Source/UI/Meters.h
+    Source/UI/HeaderBar.cpp
+    Source/UI/HeaderBar.h
+    Source/UI/ReedPanel.cpp
+    Source/UI/ReedPanel.h
+    Source/UI/PipeVisualizer.cpp
+    Source/UI/PipeVisualizer.h
+    Source/UI/FxPanel.cpp
+    Source/UI/FxPanel.h
     Source/UI/MidiMappingDialog.cpp
     Source/UI/MidiMappingDialog.h
     Source/UI/HelpDialog.cpp
@@ -149,7 +161,10 @@ target_include_directories(Khaen PRIVATE
 # ─── Binary Assets ─────────────────────────────────────────────────────────────
 juce_add_binary_data(KhaenBinaryData
     SOURCES
-        "Breath of Laos.png"
+        Assets/Fonts/NotoSans-Regular.ttf
+        Assets/Fonts/NotoSans-Bold.ttf
+        Assets/Fonts/NotoSansLao-Bold.ttf
+        Assets/Fonts/OFL.txt
 )
 
 # ─── Link JUCE Modules ─────────────────────────────────────────────────────────
@@ -192,6 +207,7 @@ target_sources(KhaenDspTest PRIVATE
     Tests/DspTest.cpp
     Tests/Phase1Test.cpp
     Tests/Phase2Test.cpp
+    Tests/Phase3Test.cpp
     Tests/CpuBenchmark.cpp
     Tests/RealtimeAudit.cpp
 )
@@ -241,6 +257,10 @@ endforeach()
 foreach(name velocity saturation controls sweep reverse pitchfeedback tempo drone wax)
     add_test(NAME Khaen.phase2.${name} COMMAND KhaenDspTest phase2 ${name})
     list(APPEND KHAEN_TESTS Khaen.phase2.${name})
+endforeach()
+foreach(name lifecycle controls knobs layout sync midilearn meters fonts renders)
+    add_test(NAME Khaen.phase3.${name} COMMAND KhaenDspTest phase3 ${name})
+    list(APPEND KHAEN_TESTS Khaen.phase3.${name})
 endforeach()
 add_test(NAME Khaen.benchmark COMMAND KhaenDspTest benchmark)
 list(APPEND KHAEN_TESTS Khaen.benchmark)

@@ -57,11 +57,18 @@
 > - Pendiente para la Fase 4: escucha crítica. El timbre cambia: los agudos a velocity baja son más oscuros y hay un vaivén de respiración de unos 2 dB.
 
 ## Fase 3: Rediseño Estético y UI Vectorial (P2)
-- [ ] Crear `KhaenTheme.h` y `KhaenLookAndFeel` 100 % vectorial + fuentes incrustadas en `BinaryData`
-- [ ] Corregir grafía a **ແຄນ** en UI, iconos y recursos (eliminar las variantes oriya `ଖେନ` / `ଖେນ` y el tailandés `แคน` como nombre/marca)
-- [ ] Reconstruir layout `960 × 560` redimensionable (`75 %`–`150 %`): Header, Engine, Tubos de Bambú/Onda, FX
-- [ ] Implementar `KhaenKnob` unificado, medidor estéreo + LED de GR y bypass reales de FX
-- [ ] Generar renders PNG temporales a `75 %`, `100 %` y `150 %` + test de 20 ciclos abrir/cerrar sin fugas ni mutación de estado
+- [x] Crear `KhaenTheme.h` y `KhaenLookAndFeel` 100 % vectorial + fuentes incrustadas en `BinaryData`
+- [x] Corregir grafía a **ແຄນ** en UI, iconos y recursos (eliminar las variantes oriya `ଖେନ` / `ଖେນ` y el tailandés `แคน` como nombre/marca)
+- [x] Reconstruir layout `960 × 560` redimensionable (`75 %`–`150 %`): Header, Engine, Tubos de Bambú/Onda, FX
+- [x] Implementar `KhaenKnob` unificado, medidor estéreo + LED de GR y bypass reales de FX
+- [x] Generar renders PNG temporales a `75 %`, `100 %` y `150 %` + test de 20 ciclos abrir/cerrar sin fugas ni mutación de estado
+
+> **Estado de la Fase 3:** implementada y con toda la suite en verde (tests 33–41, `Tests/Phase3Test.cpp`). Diseño aprobado por el usuario.
+>
+> - Los 49 parámetros tienen control en la ventana. Los que no caben en la vista principal están en las pestañas `Timbre` y `Harmonizer`.
+> - Ajustes tras la revisión: `HF Damp` está en la tarjeta `Tape Delay`, donde actúa; ayuda en inglés; en `Wax`, CC 11 ya no cuenta como aire y la captura mide la tecla física, también en `Staccato` (Test 32q–v).
+> - El Test 33 encontró una fuga real durante el desarrollo: las fuentes se creaban de nuevo con cada ventana (unos 1,7 MB por apertura). Ahora se crean una sola vez.
+> - Pendiente para la Fase 4: capturas nuevas del `README.md` y grafía **ແຄນ** en su texto.
 
 ## Fase 4: Documentación, Licencia y Release Gate (P3)
 - [ ] Reescribir `README.md` describiendo el motor real (aditivo + formantes), actualizar capturas y corregir **ແຄນ**

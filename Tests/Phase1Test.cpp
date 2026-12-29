@@ -360,10 +360,17 @@ namespace
             edited   = edited && std::abs(getParam(b, "boreDiameter") - 25.0f) < 0.11f;
 
             std::unique_ptr<juce::AudioProcessorEditor> editor(b.createEditor());
-            for (auto* child : editor->getChildren())
-                if (auto* box = dynamic_cast<juce::ComboBox*>(child))
-                    if (box->getNumItems() == 10)
-                        shown = shown && box->getSelectedItemIndex() == i;
+            std::function<juce::Component*(juce::Component&)> findPresets = [&](juce::Component& c) -> juce::Component*
+            {
+                if (c.getComponentID() == "preset")
+                    return &c;
+                for (auto* child : c.getChildren())
+                    if (auto* found = findPresets(*child))
+                        return found;
+                return nullptr;
+            };
+            auto* box = dynamic_cast<juce::ComboBox*>(findPresets(*editor));
+            shown = shown && box != nullptr && box->getSelectedItemIndex() == i;
         }
         bool pass = report("19a the preset index and name survive save and reload", restored);
         pass &= report("19b edits made on top of the preset survive too", edited);

@@ -37,9 +37,7 @@
 
 ## Table of Contents
 - [Overview](#overview)
-- [New Features & HELP User Manual Overlay](#new-features--help-user-manual-overlay)
-- [Visualizer Vector Modes](#visualizer-vector-modes)
-- [User Interface & Controls](#user-interface--controls)
+- [Plugin Window](#plugin-window)
 - [Plugin Formats & DAW Integration](#plugin-formats--daw-integration)
 - [DSP Physical Modeling Architecture](#dsp-physical-modeling-architecture)
 - [Complete Parameter Reference Manual](#complete-parameter-reference-manual)
@@ -67,64 +65,39 @@ This plugin physical model simulates the hydrodynamics of free-reed brass tongue
 ### Key Highlights
 - **16-Voice MPE Polyphonic Engine**: Per-note continuous breath pressure modulation, polyphonic pitch glissando, and timbral slide response.
 - **Advanced Physical Modeling DSP**: Additive reed synthesis with recursive quadrature oscillators, a light breath-dependent asymmetric saturation, and pipe resonance and vocal formant filters.
-- **Integrated HELP Overlay & Manual**: In-plugin interactive user manual detailing Khaen acoustics, performance keyswitches, and full parameter reference guide.
-- **Modern 2D Vector Visualizer Engine**: Four selectable 2D visualizer modes (**Aero-Vectorial**, **Reed Matrix**, **Aurora RTA**, and **3D Modal Waterfall**) with atmospheric *Breath of Laos* background image integration.
+- **Built-in Manual**: A short guide inside the plugin window.
+- **Vector Interface**: Resizable window with a display of the sounding pipes and the output waveform.
 - **Dynamic Acoustic Resonators**: Morph between Bamboo, Aged Bamboo, Jade, Brass, Dark Wood, PVC, and Synthetic materials.
 - **Studio-Grade FX Suite**: Tape delay with low/high motor flutter, Overlap-Add (OLA) pitch harmonizer, 3-mode granular crystallizer, and 5 Lao sacred location diffusion reverbs.
 
 ---
 
-## New Features & HELP User Manual Overlay
+## Plugin Window
 
-Khaen includes an interactive **HELP User Manual & Instruction Guide Overlay** directly inside the GUI toolbar:
+The window is drawn entirely with vectors and scales from 75 % to 150 % of its base size
+(960 × 560) without losing sharpness. Drag its lower right corner to resize it.
 
-<p align="center">
-  <img src="khaen_vst_help.png" alt="Khaen Integrated HELP User Manual Overlay" width="90%" />
-</p>
+- **Header**: preset selector, MIDI activity light with an `MPE` / `MIDI` badge, MIDI Learn, MIDI map,
+  help, master volume, stereo peak meter and limiter light (`GR`).
+- **Left**: breath, pipe, drone and pitch bend controls. The *Timbre* tab holds the rest of the sound engine.
+- **Centre**: one pipe for each semitone from C3 to C6, over the output waveform. Sounding notes light up
+  in gold and waxed ones in vermilion.
+- **Right**: crystallizer and tape delay, or the harmonizer in its own tab, and the reverb below. Each
+  effect has its own *Bypass*.
 
-Clicking the **"HELP"** button in the header toolbar opens an overlay with 4 navigable documentation sections:
-
-1. **INTRODUCCION**: Cultural origin of the Khaen, free-reed acoustics, and physical modeling synthesis principles (IWK Vienna / MDW research).
-2. **COMO USAR**: Performance guide, polyphony, continuous breath dynamics, performance keyswitches (`C1` Exhale / `D1` Inhale), the drone selector, and articulation modes.
-3. **MANUAL PARAMETROS**: Complete detailed manual for every knob and control in the Macro, Physics, Vocal Tract, and Master sections.
-4. **EFECTOS & VISUALIZADOR**: Technical manual for the Tape Delay, Harmonizer, Crystallizer, Laos Reverb, and 2D Vector Visualizer modes.
-
----
-
-## Visualizer Vector Modes
-
-The visualizer component features 4 high-performance 2D modes:
-
-<p align="center">
-  <img src="khaen_vst_aero_vectorial.png" alt="Aero-Vectorial Visualization Mode" width="85%" />
-  <br><em>1. Aero-Vectorial Mode — 2D Bamboo Pipe Silhouettes with Breath Core Glow & Vertex Wobble Vibration</em>
-</p>
-
-<p align="center">
-  <img src="khaen_vst_reed_matrix.png" alt="Reed Matrix Visualization Mode" width="85%" />
-  <br><em>2. Reed Matrix Mode — 2D Isometric Windchest Rhombus Grid with Acoustic Pressure Halos & Tone Traces</em>
-</p>
-
-<p align="center">
-  <img src="khaen_vst_aurora_rta.png" alt="Aurora RTA Mode" width="85%" />
-  <br><em>3. Aurora RTA Mode — Continuous Real-Time Spectrogram with F1, F2, F3 Formant Tracking</em>
-</p>
-
-<p align="center">
-  <img src="khaen_vst_2d_modal.png" alt="3D Modal Waterfall Mode" width="85%" />
-  <br><em>4. 3D Modal Waterfall Mode — High-Resolution CQT Frequency Spectrum Depth Slices</em>
-</p>
+Knobs: drag to turn, hold `Shift` for fine adjustment, double-click to reset, right-click for the MIDI menu.
+The `?` button opens a short manual.
 
 ---
 
 ## Complete Parameter Reference Manual
 
-### 1. Macro Controls (Left Side Panel)
+### 1. Macro Controls
 - **AIR (`macroAir`)**: Master airflow pressure, breath velocity, and turbulence noise.
 - **EMBOUCHURE (`macroEmbouchure`)**: Lip sealing and aperture ratio over the blowhole channel.
 - **RESONANCE (`macroResonance`)**: Acoustic internal reflectivity factor of the bamboo resonator pipes.
 
-### 2. Physical Model & Reed Physics (Right Side Panel)
+### 2. Reed, Pipe & Drone (Left Panel)
 - **STIFFNESS (`reedStiffness`, 0.00 - 1.00)**: Mechanical stiffness of the brass free-reed cantilever. Higher values produce brighter, sharper harmonics.
 - **BORE DIAMETER (`boreDiameter`, 8.0 - 30.0 mm)**: Inner diameter of the bamboo resonator pipe. Modifies fundamental timbre, acoustic Q, and volume.
 - **BREATH SPEED (`breathSpeed`, 0.20 - 3.00)**: Rate, in Hz, of the gentle breathing swell (about 2 dB) of held notes.
@@ -134,22 +107,25 @@ The visualizer component features 4 high-performance 2D modes:
 - **VELOCITY SENS (`velocitySens`, 0.00 - 1.00)**: Dynamic sensitivity to incoming MIDI note-on velocity.
 - **MATERIAL (`material`)**: Selectable pipe material (Bamboo, Aged Bamboo, Jade, Brass, PVC, Dark Wood, Metal).
 - **ARTICULATION (`articulation`)**: Playing style (Legato, Portato, Staccato, Slap Tongue).
-- **LIP DAMPING (`lipDamping`)**: Tighter lips darken the reed. No knob in the plugin window yet; use the host's parameter list or the MIDI map.
-- **BORE REFLECTION (`boreReflection`)**: Harder pipe walls make the pipe resonate more. No knob in the plugin window yet, as above.
+- **LIP DAMPING (`lipDamping`)**: Tighter lips darken the reed.
+- **BORE REFLECTION (`boreReflection`)**: Harder pipe walls make the pipe resonate more.
 - **DRONE (`droneMode`)**: `Off`, `Auto` or `Wax (Latch)`.
   - *Auto* starts the drone when two held notes are exactly 5, 7 or 12 semitones apart for at least 150 ms.
-  - *Wax* memorises the first two notes held for at least 150 ms, like wax on the finger holes. They sound under the melody while there is air: any key down, the sustain pedal, or CC 2 / CC 11 at 10 or more. When the air stops they hang on for 400 ms and then release. They stay memorised for the next phrase until the mode changes.
+  - *Wax* memorises the first two keys held for at least 150 ms, like wax on the finger holes. They sound under the melody while there is air: any key down, the sustain pedal, or a breath controller (CC 2 at 10 or more). When the air stops they hang on for 400 ms and then release. They stay memorised for the next phrase until you press *Clear* or change the mode.
 
 ### 3. Master Controls (Header)
 - **MASTER VOLUME (`masterVolume`, -24.0 to +6.0 dB)**: Master output level. A peak limiter after it keeps the output at or below -0.3 dBFS.
 
-### 4. MIDI Behaviour
-- **PITCH BEND RANGE (`pitchBendRange`, 1 - 48 semitones, default 2)**: Range of the pitch wheel for standard MIDI controllers. It has no knob in the plugin window yet; change it from the host's parameter list.
+### 4. Tape Delay (Right Panel)
+- **HF DAMP (`delayHfDamp`)**: Highs lost in each repeat.
+- **Tempo**: *Tap* sets the delay time from your taps and turns *Sync* off; *Sync* follows the host tempo.
+
+### 5. MIDI Behaviour
+- **PITCH BEND RANGE (`pitchBendRange`, 1 - 48 semitones, default 2)**: Range of the pitch wheel for standard MIDI controllers.
 - **MPE**: Turns on when the controller sends the MPE Configuration Message. Per-note bend is then ±48 semitones unless the controller sets another range.
 - **Polyphony**: 16 voices. The next note takes over the oldest one after a 4 ms fade-out.
 - **CC 123 (All Notes Off)**: Stops every note, drones included (waxed notes stay memorised). Delay, crystallizer and reverb tails decay naturally.
 - **CC 120 (All Sound Off)**: Stops every note and also cuts the effect tails.
-- **Delay tempo**: *Tap* sets the delay time from your taps and turns *Sync* off; *Sync* follows the host tempo.
 
 ---
 
@@ -229,7 +205,7 @@ Khaen/
 │
 ├── Source/
 │   ├── PluginProcessor.h/cpp   # Audio processor, APVTS parameter tree & MIDI dispatch
-│   ├── PluginEditor.h/cpp      # Main GUI editor, vector look-and-feel & dialog manager
+│   ├── PluginEditor.h/cpp      # Plugin window: layout, scaling & 30 Hz refresh
 │   │
 │   ├── DSP/
 │   │   ├── FreeReedModel.h/cpp      # Additive reed, breath saturation, pipe resonance & formants
@@ -251,16 +227,27 @@ Khaen/
 │   │   └── PresetManager.h/cpp      # 10 Factory presets & snapshot manager
 │   │
 │   └── UI/
-│       ├── CustomKnob.h/cpp         # Vector copper rotary knobs with right-click MIDI Learn
-│       ├── WaveVisualizer.h/cpp     # Real-time 2D vector visualizer (Aero-Vectorial, Reed Matrix, RTA, 3D Modal)
-│       ├── HelpDialog.h/cpp         # Integrated HELP user manual overlay dialog
-│       ├── MidiLed.h                # Responsive MIDI activity indicator & status LED
-│       └── MidiMappingDialog.h/cpp  # Interactive MIDI CC matrix table & assignment dialog
+│       ├── KhaenTheme.h             # Colours, embedded fonts & base size
+│       ├── KhaenLookAndFeel.h/cpp   # Vector drawing of buttons, lists, menus & tooltips
+│       ├── KhaenKnob.h/cpp          # The rotary knob, with MIDI Learn & value bubble
+│       ├── SegmentedChoice.h        # Selector with all its options in view
+│       ├── ParameterControls.h      # Links between controls & parameters
+│       ├── UiContext.h              # What the controls of one window share
+│       ├── Meters.h                 # LEDs & stereo peak meter
+│       ├── HeaderBar.h/cpp          # Presets, MIDI, master volume & meters
+│       ├── ReedPanel.h/cpp          # Breath, pipe, drone & timbre
+│       ├── PipeVisualizer.h/cpp     # Bamboo pipes & output waveform
+│       ├── FxPanel.h/cpp            # Crystallizer, tape delay, harmonizer & reverb
+│       ├── MidiMappingDialog.h/cpp  # List of MIDI CC assignments
+│       └── HelpDialog.h/cpp         # Short manual
+│
+├── Assets/Fonts/               # Noto Sans & Noto Sans Lao (SIL Open Font License 1.1)
 │
 └── Tests/
-    ├── DspTest.cpp             # Tests 1-14: DSP, visualizer, MIDI CC & host configurations
+    ├── DspTest.cpp             # Tests 1-14: DSP, MIDI CC & host configurations
     ├── Phase1Test.cpp          # Tests 15-23: voices, state, pitch bend, levels & real-time safety
-    ├── Phase2Test.cpp          # Tests 24-31: velocity, controls, crystallizer, tempo & drone
+    ├── Phase2Test.cpp          # Tests 24-32: velocity, controls, crystallizer, tempo & drone
+    ├── Phase3Test.cpp          # Tests 33-41: plugin window, with PNG renders
     ├── CpuBenchmark.cpp        # CPU load with 16 voices at 48 and 96 kHz
     ├── TestHelpers.h           # Rendering and measuring helpers
     ├── RealtimeAudit.h/cpp     # Counts heap operations and locks during a test

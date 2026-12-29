@@ -1,39 +1,27 @@
 #pragma once
-#include <juce_gui_basics/juce_gui_basics.h>
+#include "SegmentedChoice.h"
+#include <functional>
 
 //==============================================================================
-/**
- * HelpDialog — Modal Overlay providing an introduction to the Khaen,
- * playing instructions, performance keyswitches, and detailed parameter manual.
- */
-class HelpDialog : public juce::Component,
-                   public juce::Button::Listener
+/** Overlay with a short manual: the instrument, how to play it, and what each control does. */
+class HelpDialog : public juce::Component
 {
 public:
     HelpDialog();
-    ~HelpDialog() override;
 
-    void paint (juce::Graphics& g) override;
+    std::function<void()> onClose;
+
+    void paint (juce::Graphics&) override;
     void resized() override;
-
-    void setCloseCallback (std::function<void()> cb) { m_closeCallback = std::move(cb); }
-    void buttonClicked (juce::Button* b) override;
+    void mouseDown (const juce::MouseEvent&) override; // a click outside the card closes it
 
 private:
-    void switchSection (int sectionIndex);
-    void updateTextContent();
+    void showSection (int index);
+    juce::Rectangle<int> getCard() const { return getLocalBounds().withSizeKeepingCentre(720, 480); }
 
-    juce::TextButton m_closeBtn { "X" };
+    SegmentedChoice  m_sections;
+    juce::TextEditor m_text;
+    juce::TextButton m_close { "X" };
 
-    juce::TextButton m_tabIntro   { "INTRODUCCION" };
-    juce::TextButton m_tabPerform { "COMO USAR" };
-    juce::TextButton m_tabParams  { "MANUAL PARAMETROS" };
-    juce::TextButton m_tabFxVis   { "EFECTOS & VISUALIZADOR" };
-
-    juce::TextEditor m_contentArea;
-    int m_activeSection { 0 };
-
-    std::function<void()> m_closeCallback;
-
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HelpDialog)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(HelpDialog)
 };

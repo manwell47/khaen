@@ -130,8 +130,38 @@ RealtimeAudit::Counts RealtimeAudit::end()
     return { heapOps, locks };
 }
 
+RealtimeAudit::Resources RealtimeAudit::getResources()
+{
+    Resources r;
+    const HANDLE heap = GetProcessHeap(); // the one that malloc and new use
+    PROCESS_HEAP_ENTRY entry {};
+    HeapLock(heap);
+    while (HeapWalk(heap, &entry))
+        if ((entry.wFlags & PROCESS_HEAP_ENTRY_BUSY) != 0)
+        {
+            ++r.heapBlocks;
+            r.heapBytes += entry.cbData;
+        }
+    HeapUnlock(heap);
+    r.gdiObjects  = static_cast<int>(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS));
+    r.userObjects = static_cast<int>(GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS));
+    return r;
+}
+
+void RealtimeAudit::dispatchPendingMessages()
+{
+    MSG message;
+    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+    {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+}
+
 #else
 
+RealtimeAudit::Resources RealtimeAudit::getResources() { return {}; }
+void RealtimeAudit::dispatchPendingMessages()          {}
 bool RealtimeAudit::isWorking()               { return false; }
 void RealtimeAudit::begin()                   {}
 RealtimeAudit::Counts RealtimeAudit::end()    { return {}; }

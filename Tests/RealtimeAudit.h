@@ -21,4 +21,15 @@ namespace RealtimeAudit
 
     void   begin();   // start counting on the calling thread
     Counts end();     // stop counting and return the totals
+
+    /** What the whole process holds at this moment. */
+    struct Resources
+    {
+        long long heapBlocks = 0, heapBytes = 0;
+        int gdiObjects = 0, userObjects = 0; // Windows drawing objects and windows
+    };
+    Resources getResources();
+
+    /** Delivers every message that is waiting for this thread, timers included. */
+    void dispatchPendingMessages();
 }

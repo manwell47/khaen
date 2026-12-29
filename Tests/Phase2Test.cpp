@@ -723,7 +723,7 @@ namespace
                 lowest = juce::jmin(lowest, drone(out, t, t + 0.1));
             pass &= report("32e it does not break up between the notes of a melody", lockedAlways && lowest > kHeard, "lowest " + num(lowest) + " dBFS");
         }
-        for (const auto& [name, number] : { std::pair { "sustain pedal", 64 }, std::pair { "breath controller", 2 }, std::pair { "expression", 11 } })
+        for (const auto& [name, number] : { std::pair { "sustain pedal", 64 }, std::pair { "breath controller", 2 } })
         {
             auto p = makeWaxed();
             const float idle = rmsDb(render(*p, { { 0.0, cc(number, number == 64 ? 63 : 3) } }, 0.6), 0.2, 0.6);
@@ -810,6 +810,46 @@ namespace
             setParam(*p, "articulation", 2.0f);
             const auto out = render(*p, { { 0.0, on(74) } }, 1.0);
             pass &= report("32o in staccato it does not repeat on its own", drone(out, 0.0, 0.08) > -60.0f && rmsDb(out, 0.5, 1.0) < -60.0f, num(rmsDb(out, 0.5, 1.0)) + " dBFS");
+        }
+        {
+            // Many hosts leave CC 11 at 127 for the whole project, so it is not breath
+            auto p = makeWaxed();
+            const float alone = rmsDb(render(*p, { { 0.0, cc(11, 127) } }, 1.0), 0.2, 1.0);
+            const auto out = render(*p, { { 0.0, on(74) }, { 0.5, off(74) } }, 2.2);
+            const float during = drone(out, 0.2, 0.5), end = rmsDb(out, 1.6, 2.2);
+            pass &= report("32q expression (CC 11) at 127 neither starts the drone nor keeps it", alone < kSilent && during > kHeard && end < kSilent,
+                           num(alone) + " -> " + num(during) + " -> " + num(end) + " dBFS");
+        }
+        {
+            // What counts is how long the key is down, not how long the note sounds
+            bool captured = true, struckOnce = true, quickIgnored = true, clears = true, sounds = true;
+            juce::String waxed;
+            for (float articulation : { 2.0f, 3.0f }) // staccato, slap tongue
+            {
+                auto p = makeWaxed(false);
+                setParam(*p, "articulation", articulation);
+                render(*p, { { 0.0, on(60) }, { 0.12, off(60) } }, 0.6);
+                quickIgnored = quickIgnored && waxedNotes(*p).isEmpty();
+
+                const auto out = render(*p, { { 0.0, on(48) }, { 0.02, on(55) }, { 0.8, off(48) }, { 0.8, off(55) } }, 1.6);
+                waxed << "[" << waxedNotes(*p) << "] ";
+                captured   = captured && waxedNotes(*p) == "48 55";
+                struckOnce = struckOnce && rmsDb(out, 0.5, 1.6) < -60.0f;
+
+                setParam(*p, "articulation", 0.0f);
+                sounds = sounds && drone(render(*p, { { 0.0, on(74) }, { 0.6, off(74) } }, 2.0), 0.3, 0.6) > kHeard;
+
+                setParam(*p, "articulation", articulation);
+                render(*p, { { 0.0, on(50) } }, 0.5);
+                p->clearWax();
+                render(*p, {}, 0.5);
+                clears = clears && waxedNotes(*p).isEmpty();
+            }
+            pass &= report("32r in staccato and slap tongue, keys held for 150 ms are waxed too", captured, waxed);
+            pass &= report("32s being waxed does not strike the note again", struckOnce);
+            pass &= report("32t the drone then sounds under a legato melody", sounds);
+            pass &= report("32u a staccato key let go before 150 ms is not waxed", quickIgnored);
+            pass &= report("32v Clear Wax does not wax again a staccato key that is still down", clears);
         }
         {
             // Striking a waxed reed again must not double it
