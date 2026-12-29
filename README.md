@@ -138,7 +138,7 @@ The visualizer component features 4 high-performance 2D modes:
 - **BORE REFLECTION (`boreReflection`)**: Harder pipe walls make the pipe resonate more. No knob in the plugin window yet, as above.
 - **DRONE (`droneMode`)**: `Off`, `Auto` or `Wax (Latch)`.
   - *Auto* starts the drone when two held notes are exactly 5, 7 or 12 semitones apart for at least 150 ms.
-  - *Wax* latches the notes held for at least 150 ms and keeps them sounding after the keys are released, so a melody can be played over them. Changing the mode, CC 123 or CC 120 stops them.
+  - *Wax* memorises the first two notes held for at least 150 ms, like wax on the finger holes. They sound under the melody while there is air: any key down, the sustain pedal, or CC 2 / CC 11 at 10 or more. When the air stops they hang on for 400 ms and then release. They stay memorised for the next phrase until the mode changes.
 
 ### 3. Master Controls (Header)
 - **MASTER VOLUME (`masterVolume`, -24.0 to +6.0 dB)**: Master output level. A peak limiter after it keeps the output at or below -0.3 dBFS.
@@ -147,7 +147,7 @@ The visualizer component features 4 high-performance 2D modes:
 - **PITCH BEND RANGE (`pitchBendRange`, 1 - 48 semitones, default 2)**: Range of the pitch wheel for standard MIDI controllers. It has no knob in the plugin window yet; change it from the host's parameter list.
 - **MPE**: Turns on when the controller sends the MPE Configuration Message. Per-note bend is then ±48 semitones unless the controller sets another range.
 - **Polyphony**: 16 voices. The next note takes over the oldest one after a 4 ms fade-out.
-- **CC 123 (All Notes Off)**: Stops every note, latched drones included. Delay, crystallizer and reverb tails decay naturally.
+- **CC 123 (All Notes Off)**: Stops every note, drones included (waxed notes stay memorised). Delay, crystallizer and reverb tails decay naturally.
 - **CC 120 (All Sound Off)**: Stops every note and also cuts the effect tails.
 - **Delay tempo**: *Tap* sets the delay time from your taps and turns *Sync* off; *Sync* follows the host tempo.
 

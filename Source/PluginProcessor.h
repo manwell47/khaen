@@ -106,6 +106,14 @@ public:
     float getBreathPhase() const noexcept { return m_synth.getBreathState().phase.load(std::memory_order_relaxed); }
     bool  isBreathInhale() const noexcept { return m_synth.getBreathState().isInhale(); }
     bool  isSustainedBassHeld() const noexcept { return m_synth.getBreathState().sustainedBass.load(std::memory_order_relaxed); }
+
+    /** Notes for the pipe display. Lock-free. */
+    bool isNoteWaxed (int note) const noexcept    { return m_synth.isNoteWaxed(note); }
+    bool isNoteSounding (int note) const noexcept { return m_synth.isNoteSounding(note); }
+
+    /** Takes the wax off the drone reeds, from any thread. */
+    void clearWax() noexcept { m_synth.requestClearWax(); }
+
     float getKeyswitchPulseFlash() const noexcept { return m_keyswitchPulseFlash.load(); }
     int   getLastKeyswitchNote() const noexcept { return m_lastKeyswitchNote.load(); }
 

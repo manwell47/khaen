@@ -606,9 +606,9 @@ namespace
     // 30. Drone
     bool testDrone()
     {
-        std::cout << "\n--- Test 30: Drone Off / Auto / Wax ---" << std::endl;
+        std::cout << "\n--- Test 30: Drone Off / Auto ---" << std::endl;
         bool pass = true;
-        enum Mode { Off, Auto, Wax };
+        enum Mode { Off, Auto };
 
         // Seconds from the start until the drone engages (-1 = never)
         auto droneStart = [](Mode mode, const std::vector<Event>& events, double seconds = 0.6)
@@ -656,48 +656,167 @@ namespace
         }
         pass &= report("30f Off: nothing engages it", droneStart(Off, { { 0.0, on(48) }, { 0.0, on(55) }, { 0.0, on(60) } }) < 0.0);
 
-        {
-            // Two keys become the drone; what is played later over it behaves normally
-            auto p = makeProcessor(true);
-            setParam(*p, "droneMode", Wax);
-            const auto out = render(*p, { { 0.0, on(48) }, { 0.02, on(55) }, { 0.4, off(48) }, { 0.45, off(55) },
-                                          { 0.8, on(74) }, { 1.2, off(74) } }, 3.0);
-            const float low = toneDb(out, 2.0, 2.9, noteHz(48)), fifth = toneDb(out, 2.0, 2.9, noteHz(55));
-            const float melody = toneDb(out, 0.9, 1.2, noteHz(74)), gone = toneDb(out, 2.0, 2.9, noteHz(74) + 9.0);
-            pass &= report("30g Wax: the held notes go on sounding with no key down", low > -40.0f && fifth > -40.0f && p->isSustainedBassHeld(),
-                           num(low) + " / " + num(fifth) + " dBFS");
-            pass &= report("30h Wax: a melody over the drone is not latched", melody > -40.0f && gone < melody - 25.0f, num(melody) + " -> " + num(gone) + " dBFS");
+        return pass;
+    }
 
+    //==========================================================================
+    // 32. Wax drone, tied to the breath
+    std::unique_ptr<KhaenAudioProcessor> makeWaxed(bool setDrone = true)
+    {
+        auto p = makeProcessor(true);
+        setParam(*p, "droneMode", 2.0f);
+        if (setDrone) // C3 + G3, then silence
+            render(*p, { { 0.0, on(48) }, { 0.02, on(55) }, { 0.3, off(48) }, { 0.3, off(55) } }, 1.6);
+        return p;
+    }
+
+    juce::String waxedNotes(const KhaenAudioProcessor& p)
+    {
+        juce::StringArray notes;
+        for (int n = 0; n < 128; ++n)
+            if (p.isNoteWaxed(n))
+                notes.add(juce::String(n));
+        return notes.joinIntoString(" ");
+    }
+
+    bool testWax()
+    {
+        std::cout << "\n--- Test 32: Wax Drone Coupled to the Breath ---" << std::endl;
+        bool pass = true;
+        constexpr float kHeard = -40.0f, kSilent = -80.0f;
+        auto drone = [](const juce::AudioBuffer<float>& out, double from, double to)
+        {
+            return juce::jmin(toneDb(out, from, to, noteHz(48)), toneDb(out, from, to, noteHz(55)));
+        };
+
+        {
+            auto p = makeWaxed(false);
+            const auto out = render(*p, { { 0.0, on(48) }, { 0.02, on(55) }, { 0.4, off(48) }, { 0.45, off(55) } }, 2.2);
+            const float hang = drone(out, 0.55, 0.80), end = rmsDb(out, 1.4, 2.2);
+            pass &= report("32a with every key up it hangs for 400 ms, then falls silent", hang > kHeard && end < kSilent,
+                           "hang " + num(hang) + ", after " + num(end) + " dBFS");
+            pass &= report("32b the reeds stay waxed in silence", waxedNotes(*p) == "48 55" && ! p->isSustainedBassHeld()
+                           && ! p->isNoteSounding(48) && ! p->isNoteSounding(55), "waxed: " + waxedNotes(*p));
+        }
+        {
+            auto p = makeWaxed();
+            const auto out = render(*p, { { 0.1, on(74) }, { 0.7, off(74) } }, 2.2);
+            const float before = rmsDb(out, 0.0, 0.09), during = drone(out, 0.35, 0.7), melody = toneDb(out, 0.35, 0.7, noteHz(74));
+            const float gone = toneDb(out, 0.88, 1.08, noteHz(74)), end = rmsDb(out, 1.7, 2.2);
+            pass &= report("32c a new key brings the drone back, and it leaves with the breath", before < kSilent && during > kHeard && melody > kHeard && end < kSilent,
+                           num(before) + " -> " + num(during) + " -> " + num(end) + " dBFS");
+            pass &= report("32d the melody note itself ends with its key", gone < melody - 25.0f, num(melody) + " -> " + num(gone) + " dBFS");
+        }
+        {
+            // 250 ms without a key between the notes of a phrase
+            auto p = makeWaxed();
+            std::vector<Event> phrase;
+            for (int i = 0; i < 5; ++i)
+            {
+                phrase.push_back({ 0.35 * i, on(72 + i) });
+                phrase.push_back({ 0.35 * i + 0.1, off(72 + i) });
+            }
+            bool lockedAlways = true;
+            const auto out = render(*p, phrase, 1.7, [&](int b) { lockedAlways = lockedAlways && (b * kBlockSize < at(0.05) || p->isSustainedBassHeld()); });
+            float lowest = 0.0f;
+            for (double t = 0.2; t < 1.6; t += 0.1)
+                lowest = juce::jmin(lowest, drone(out, t, t + 0.1));
+            pass &= report("32e it does not break up between the notes of a melody", lockedAlways && lowest > kHeard, "lowest " + num(lowest) + " dBFS");
+        }
+        for (const auto& [name, number] : { std::pair { "sustain pedal", 64 }, std::pair { "breath controller", 2 }, std::pair { "expression", 11 } })
+        {
+            auto p = makeWaxed();
+            const float idle = rmsDb(render(*p, { { 0.0, cc(number, number == 64 ? 63 : 3) } }, 0.6), 0.2, 0.6);
+            const auto out = render(*p, { { 0.0, cc(number, 100) }, { 1.5, cc(number, 0) } }, 3.0);
+            const float held = drone(out, 1.0, 1.5), end = rmsDb(out, 2.5, 3.0);
+            pass &= report("32f air from the " + juce::String(name) + " (CC " + juce::String(number) + ") sounds it with no key down",
+                           idle < kSilent && held > kHeard && end < kSilent, num(idle) + " -> " + num(held) + " -> " + num(end) + " dBFS");
+        }
+        {
+            auto p = makeWaxed(false);
+            std::vector<Event> notes;
+            for (int i = 0; i < 4; ++i)
+            {
+                const int note = std::array<int, 4> { 48, 55, 64, 69 }[static_cast<size_t>(i)];
+                notes.push_back({ 0.4 * i, on(note) });
+                notes.push_back({ 0.4 * i + 0.35, off(note) });
+            }
+            const auto out = render(*p, notes, 1.95);
+            const float third = toneDb(out, 1.75, 1.95, noteHz(64)), fourth = toneDb(out, 1.75, 1.95, noteHz(69));
+            pass &= report("32g four long notes wax only the first two", waxedNotes(*p) == "48 55" && drone(out, 1.75, 1.95) > kHeard
+                           && third < kHeard - 20.0f && fourth < kHeard - 20.0f, "waxed: " + waxedNotes(*p) + ", others " + num(third) + " / " + num(fourth) + " dBFS");
+
+            auto chord = makeWaxed(false);
+            render(*chord, { { 0.0, on(60) }, { 0.0, on(53) }, { 0.0, on(48) }, { 0.0, on(65) } }, 0.4);
+            pass &= report("32h of a chord held together, the first two keys", waxedNotes(*chord) == "53 60", "waxed: " + waxedNotes(*chord));
+
+            auto quick = makeWaxed(false);
+            render(*quick, { { 0.0, on(60) }, { 0.14, off(60) } }, 0.4);
+            pass &= report("32i a note shorter than 150 ms is not waxed", waxedNotes(*quick).isEmpty());
+        }
+        {
+            auto p = makeWaxed();
+            render(*p, { { 0.0, on(74) } }, 0.4);
+            const bool set = p->isNoteWaxed(48) && p->isNoteSounding(48);
+            p->clearWax();
+            const auto out = render(*p, {}, 1.0);
+            const bool empty = waxedNotes(*p).isEmpty();
+            pass &= report("32j Clear Wax releases the drone and leaves the melody", set && empty && drone(out, 0.6, 1.0) < -60.0f && toneDb(out, 0.6, 1.0, noteHz(74)) > kHeard,
+                           "drone " + num(drone(out, 0.6, 1.0)) + " dBFS, waxed: " + waxedNotes(*p));
+            const auto next = render(*p, { { 0.0, off(74) }, { 1.0, on(76) }, { 1.1, off(76) } }, 1.5);
+            pass &= report("32k the next phrase has no drone", set && drone(next, 1.05, 1.4) < -60.0f && waxedNotes(*p).isEmpty());
+
+            auto q = makeWaxed();
+            setParam(*q, "droneMode", 0.0f);
+            render(*q, {}, 0.05);
+            setParam(*q, "droneMode", 2.0f);
+            render(*q, {}, 0.05);
+            const bool forgotten = waxedNotes(*q).isEmpty();
+            // Turning the selector while a key is already down
+            setParam(*q, "droneMode", 0.0f);
+            render(*q, { { 0.0, on(50) } }, 0.3);
+            setParam(*q, "droneMode", 2.0f);
+            render(*q, {}, 0.05);
+            pass &= report("32l changing the mode clears it, and entering it catches the keys held", forgotten && waxedNotes(*q) == "50", "waxed: " + waxedNotes(*q));
+        }
+        {
             // Voice stealing must leave the drone alone
+            auto p = makeWaxed();
             std::vector<Event> many;
             for (int i = 0; i < 24; ++i)
             {
                 many.push_back({ 0.02 * i, on(70 + i) });
-                many.push_back({ 0.9, off(70 + i) });
+                many.push_back({ 1.0, off(70 + i) });
             }
-            const auto busy = render(*p, many, 2.0);
-            pass &= report("30i Wax: 24 more notes do not steal the drone", toneDb(busy, 1.3, 1.9, noteHz(48)) > -40.0f && toneDb(busy, 1.3, 1.9, noteHz(55)) > -40.0f);
-
-            setParam(*p, "droneMode", Off);
-            const auto end = render(*p, {}, 0.8);
-            pass &= report("30j Wax: leaving the mode releases the drone", rmsDb(end, 0.4, 0.8) < -80.0f && ! p->isSustainedBassHeld());
+            const auto busy = render(*p, many, 1.4);
+            pass &= report("32m 24 more notes do not steal the drone", drone(busy, 0.6, 1.0) > kHeard && drone(busy, 1.1, 1.35) > kHeard);
         }
         {
-            // Turning the selector while the keys are already down
-            auto p = makeProcessor(true);
-            setParam(*p, "droneMode", Off);
-            render(*p, { { 0.0, on(50) } }, 0.3);
-            setParam(*p, "droneMode", Wax);
-            const auto out = render(*p, { { 0.1, off(50) } }, 1.0);
-            pass &= report("30k Wax: it catches the notes held when it is switched on", rmsDb(out, 0.6, 1.0) > -40.0f);
-
-            bool silenced = true, again = true;
+            bool silenced = true, kept = true, back = true;
             for (int panic : { 123, 120 })
             {
-                silenced = silenced && rmsDb(render(*p, { { 0.0, cc(panic, 0) } }, 0.8), 0.4, 0.8) < -80.0f;
-                again    = again && rmsDb(render(*p, { { 0.0, on(52) }, { 0.3, off(52) } }, 1.0), 0.6, 1.0) > -40.0f;
+                // With the pedal down too: a panic message has to win over it
+                auto p = makeWaxed();
+                render(*p, { { 0.0, cc(64, 127) }, { 0.1, on(74) } }, 0.5);
+                silenced = silenced && rmsDb(render(*p, { { 0.0, cc(panic, 0) } }, 1.5), 0.5, 1.5) < kSilent;
+                kept     = kept && waxedNotes(*p) == "48 55";
+                back     = back && drone(render(*p, { { 0.0, on(74) } }, 0.6), 0.3, 0.6) > kHeard;
             }
-            pass &= report("30l Wax: CC 123 and CC 120 stop the drone, and a new one can be set", silenced && again);
+            pass &= report("32n CC 123 and CC 120 silence it at once; the next key brings it back", silenced && kept && back);
+        }
+        {
+            // A staccato stroke chokes every reed: the drone answers each key once and must not re-attack by itself
+            auto p = makeWaxed();
+            setParam(*p, "articulation", 2.0f);
+            const auto out = render(*p, { { 0.0, on(74) } }, 1.0);
+            pass &= report("32o in staccato it does not repeat on its own", drone(out, 0.0, 0.08) > -60.0f && rmsDb(out, 0.5, 1.0) < -60.0f, num(rmsDb(out, 0.5, 1.0)) + " dBFS");
+        }
+        {
+            // Striking a waxed reed again must not double it
+            auto p = makeWaxed();
+            render(*p, { { 0.0, on(74) }, { 0.3, on(48) }, { 0.5, off(48) } }, 0.7);
+            const auto out = render(*p, { { 0.0, off(74) } }, 2.0);
+            pass &= report("32p playing a waxed note keeps the drone, with nothing left hanging", rmsDb(out, 1.4, 2.0) < kSilent && waxedNotes(*p) == "48 55");
         }
         return pass;
     }
@@ -714,6 +833,7 @@ bool runPhase2Tests(const juce::String& only)
         { "pitchfeedback", testPitchFeedback },
         { "tempo",         testTempo },
         { "drone",         testDrone },
+        { "wax",           testWax },
     };
 
     bool pass = true, found = false;

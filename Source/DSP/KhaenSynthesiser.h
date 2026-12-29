@@ -1,6 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include <array>
+#include <atomic>
 #include <memory>
 #include "KhaenVoice.h"
 
@@ -22,9 +23,12 @@
  *   Off:  nothing.
  *   Auto: active while two keys exactly 5, 7 or 12 semitones apart are held, once both have
  *         been down for 150 ms.
- *   Wax:  like the wax that khaen players press on a finger hole. The keys held for 150 ms go
- *         on sounding after they are let go. Once every key is up the drone is set, and later
- *         notes play normally over it. It ends when the mode changes or with CC 120 / CC 123.
+ *   Wax:  like the wax that khaen players press on a finger hole. The first two notes held for
+ *         150 ms are waxed; later notes play normally over them. A waxed reed still needs air: it
+ *         sounds while any key is down, a sustain pedal is down or CC 2 / CC 11 is up. When the air
+ *         stops it hangs on for 400 ms, to bridge the gaps of a melody, and then releases. The wax
+ *         stays on for the next phrase until it is cleared or the mode changes. CC 120 / CC 123
+ *         silence the drone but leave the wax.
  */
 class KhaenSynthesiser
 {
@@ -32,6 +36,9 @@ public:
     static constexpr int kNumVoices = 16;
     static constexpr int kDefaultPitchBendRange = 2;
     static constexpr float kDroneHoldMs = 150.f;
+    static constexpr int   kMaxWaxedNotes = 2;
+    static constexpr float kWaxHangMs = 400.f;
+    static constexpr int   kAirThreshold = 10;   // CC 2 / CC 11 values from here on count as blowing
 
     enum class DroneMode { Off = 0, Auto, Wax };
 
@@ -40,7 +47,7 @@ public:
     /** Silences every voice and gets ready to play. The MPE zone layout is kept. */
     void prepare (double sampleRate, int blockSize);
 
-    /** Silences every voice at once and forgets pedals and controllers. */
+    /** Silences every voice at once and forgets pedals, controllers and wax. */
     void reset();
 
     void setModelParameters (const FreeReedModel::Parameters& params);
@@ -54,6 +61,13 @@ public:
     void setDroneMode (DroneMode mode);
 
     bool isMpeActive() const noexcept { return m_zones.isActive(); }
+
+    /** Takes the wax off every reed at the start of the next block. Safe from any thread. */
+    void requestClearWax() noexcept { m_clearWaxRequested.store(true, std::memory_order_release); }
+
+    /** Notes for the display, updated once per block. Lock-free, safe from any thread. */
+    bool isNoteWaxed    (int note) const noexcept { return m_waxedNotes.contains(note); }    // set as a drone, sounding or not
+    bool isNoteSounding (int note) const noexcept { return m_soundingNotes.contains(note); } // key, pedal or drone
 
     /** Replaces the contents of the buffer. Events are applied at their exact sample position. */
     void renderNextBlock (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi);
@@ -74,12 +88,15 @@ private:
         float timbre    = 0.5f;
         bool  sustain   = false;
         bool  sostenuto = false;
+        bool  breath     = false; // CC 2 is up
+        bool  expression = false; // CC 11 is up
     };
 
     void handleMidiMessage (const juce::MidiMessage& m);
     void handleController (int channel, int number, int value);
     void noteOn (int channel, int note, float velocity);
     void noteOff (int channel, int note);
+    KhaenVoice* startVoice (const KhaenVoice::Note& note);
     void allNotesOff();
     void allSoundOff();
     void resetControllers (int channel);
@@ -106,8 +123,40 @@ private:
     bool  isDroneIntervalHeld() const noexcept;
     void  setDroneActive (bool active) noexcept;
 
+    void  updateWax (int numSamples) noexcept;
+    void  waxHeldNotes() noexcept;
+    void  soundWaxedReeds (bool startMissing) noexcept;
+    void  releaseWaxedReeds() noexcept;
+    void  clearWax() noexcept;
+    void  silenceWax() noexcept;
+    bool  isAirFlowing() const noexcept;
+    bool  isWaxed (int note) const noexcept;
+    void  publishNotes() noexcept;
+
     void  renderVoices (float* output, int numSamples);
     float getPolyphonyGain() const noexcept;
+
+    /** A set of MIDI notes that one thread writes and any thread reads. */
+    class NoteSet
+    {
+    public:
+        using Bits = std::array<juce::uint64, 2>;
+
+        void store (const Bits& bits) noexcept
+        {
+            for (size_t i = 0; i < bits.size(); ++i)
+                m_words[i].store(bits[i], std::memory_order_relaxed);
+        }
+
+        bool contains (int note) const noexcept
+        {
+            return note >= 0 && note < 128
+                && ((m_words[static_cast<size_t>(note / 64)].load(std::memory_order_relaxed) >> (note % 64)) & 1) != 0;
+        }
+
+    private:
+        std::array<std::atomic<juce::uint64>, 2> m_words {};
+    };
 
     Channel& state (int channel) noexcept             { return m_channels[static_cast<size_t>(channel - 1)]; }
     const Channel& state (int channel) const noexcept { return m_channels[static_cast<size_t>(channel - 1)]; }
@@ -122,11 +171,22 @@ private:
     bool         m_stealing      = true;
 
     DroneMode    m_droneMode      = DroneMode::Auto;
-    bool         m_waxOpen        = true;    // held notes may still join the wax drone
+
+    // Wax drone
+    std::array<KhaenVoice::Note, kMaxWaxedNotes> m_wax;  // the notes under the wax, the first m_numWaxed are valid
+    int          m_numWaxed       = 0;
+    int          m_waxHangLength  = 1;       // samples
+    int          m_waxHang        = 0;       // samples left before the drone runs out of air, 0 = silent
+    bool         m_waxAttack      = false;   // a new key or new air: reeds that are not sounding start
+    bool         m_waxMuted       = false;   // after a panic message, until a new key or new air
+    std::atomic<bool> m_clearWaxRequested { false };
+
     int          m_droneHold      = 1;       // samples
     float        m_breathSpeedHz  = 1.2f;
     float        m_breathCycle    = 0.f;     // position in the breathing swell, in turns
     double       m_sampleRate     = 44100.0;
+
+    NoteSet m_waxedNotes, m_soundingNotes;
 
     float m_polyGain       = 1.f;
     float m_polyGainCoeff  = 0.01f;

@@ -238,7 +238,7 @@ foreach(name hanging stealing isolation editor presets pitchbend expression gain
     add_test(NAME Khaen.phase1.${name} COMMAND KhaenDspTest phase1 ${name})
     list(APPEND KHAEN_TESTS Khaen.phase1.${name})
 endforeach()
-foreach(name velocity saturation controls sweep reverse pitchfeedback tempo drone)
+foreach(name velocity saturation controls sweep reverse pitchfeedback tempo drone wax)
     add_test(NAME Khaen.phase2.${name} COMMAND KhaenDspTest phase2 ${name})
     list(APPEND KHAEN_TESTS Khaen.phase2.${name})
 endforeach()

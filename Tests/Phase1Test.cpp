@@ -598,6 +598,13 @@ namespace
         mgr.startLearning("reverbDecay");
         pass &= audit("MIDI Learn capture", buffer({ cc(44, 80), cc(44, 90) }), 2);
 
+        setParam(*p, "droneMode", 2.0f);
+        pass &= audit("wax: setting two reeds", buffer({ on(50), on(57) }), 40);
+        pass &= audit("wax: the breath stops", buffer({ off(50), off(57) }), 120);
+        pass &= audit("wax: the breath comes back", buffer({ on(74) }), 4);
+        p->clearWax();
+        pass &= audit("wax: clearing", buffer({ off(74) }), 4);
+
         const juce::uint8 sysex[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
         pass &= audit("SysEx", buffer({ juce::MidiMessage::createSysExMessage(sysex, static_cast<int>(sizeof(sysex))) }));
         pass &= audit("MPE configuration", juce::MPEMessages::setLowerZone(15));

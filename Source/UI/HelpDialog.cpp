@@ -144,9 +144,9 @@ void HelpDialog::updateTextContent()
           << " * Off: Sin bordon automatico.\n"
           << " * Auto: Al mantener 150 ms dos notas a distancia de cuarta, quinta u octava exactas\n"
           << "   (5, 7 o 12 semitonos), la respiracion se fija en succion hasta soltarlas.\n"
-          << " * Wax: Como la cera que tapa un orificio del khaen. Las notas mantenidas 150 ms siguen\n"
-          << "   sonando al soltarlas. Al levantar todas las teclas el bordon queda fijado y se puede\n"
-          << "   tocar una melodia encima. Se apaga al cambiar de modo o con CC 120 / CC 123.\n";
+          << " * Wax: Como la cera que tapa un orificio del khaen. Memoriza las dos primeras notas\n"
+          << "   mantenidas 150 ms. Suenan bajo la melodia mientras haya aire (una tecla, el pedal\n"
+          << "   CC 64, o CC 2 / CC 11) y se apagan 400 ms despues de que cese.\n";
     }
     else if (m_activeSection == 2)
     {

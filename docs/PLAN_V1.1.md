@@ -39,6 +39,7 @@
 - [x] Fix Crystallizer `Pitch Feedback` (realimentación real limitada `< 0.95`)
 - [x] Fix `Tap Tempo` y `Sync` (no sobrescribir BPM manual en el siguiente bloque; respetar tiempos de delay en presets)
 - [x] Reescribir lógica de `Dron` con modo `Off / Auto / Wax (Latch)`: en `Auto`, disparar solo con `abs(noteA - noteB)` en `{5, 7, 12}` semitonos mantenidos `>= 150 ms`; en `Wax`, fijar notas retenidas como bordón continuo
+- [x] Ajuste posterior de `Wax`: máximo 2 cañas enceradas, acopladas al soplo (*hang* de 400 ms y *release*), con `Clear Wax` y notas visibles para la UI (Test 32)
 - [x] Ajustes de cierre de la Fase 1: curva de velocity (0.12–1.0) y CC 123 (las colas de FX decaen solas) frente a CC 120 (corta voces y colas)
 
 > **Estado al cerrar la Fase 2:** toda la suite en verde. Los tests nuevos son los 24 y 26–31 (`Tests/Phase2Test.cpp`); el Test 15 se ajustó a la nueva regla de CC 123.

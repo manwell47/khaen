@@ -40,7 +40,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Output peak limiter with a -0.3 dBFS ceiling.
-- Drone selector: Off, Auto or Wax (Latch).
+- Drone selector: Off, Auto or Wax (Latch). Wax memorises up to two notes and sounds them only while there is air (keys, sustain pedal, CC 2 or CC 11).
 
 ### Removed
 

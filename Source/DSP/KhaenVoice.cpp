@@ -68,6 +68,7 @@ void KhaenVoice::kill()
     keyDown         = false;
     sostenutoHeld   = false;
     waxed           = false;
+    mayBeWaxed      = false;
     heldSamples     = 0;
 }
 

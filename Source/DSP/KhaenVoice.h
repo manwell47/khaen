@@ -76,7 +76,8 @@ public:
 
     bool keyDown        = false;  // physical key state, managed by the synthesiser
     bool sostenutoHeld  = false;  // latched by the sostenuto pedal
-    bool waxed          = false;  // latched as a drone, also managed by the synthesiser
+    bool waxed          = false;  // sounding as part of the wax drone, also managed by the synthesiser
+    bool mayBeWaxed     = false;  // false for the keys that were down when the wax was cleared
     int  heldSamples    = 0;      // how long the key has been down
 
 private:

@@ -17,11 +17,19 @@ paths:
 
 ## Gestión de voces, MIDI y estado
 - **Transiciones deterministas:** un keyswitch (C1–B1) jamás puede reavivar una voz en estado `Release` o `Idle`.
-- **All Notes Off / All Sound Off (CC 123 / CC 120):** deben detener cualquier sonido residual y llamar a `clearCurrentNote()` de forma garantizada.
+- **All Notes Off / All Sound Off (estándar MIDI):** ninguno puede dejar notas colgadas, ni siquiera con pedales pulsados o dron activo.
+  - **CC 123:** apaga todas las voces con su *release*; las colas de delay, crystallizer y reverb decaen solas.
+  - **CC 120:** corta voces y colas de FX (fundido de pocos ms, sin clic).
+  - Ambos silencian el dron `Wax` pero conservan las cañas enceradas; no vuelve a sonar hasta una nueva tecla o un nuevo soplo.
 - **Reinicios de audio:** `prepareToPlay()` y `releaseResources()` deben limpiar todas las voces activas y colas internas sin perder voces en el `Synthesiser`.
 - **Robo de voces:** `setNoteStealingEnabled(true)` activo, con fade-out corto (3–5 ms) para evitar clics a partir de la nota 17.
 - **Pitch Bend:** ±2 semitonos por defecto en MIDI estándar (configurable); ±48 semitonos solo cuando el modo MPE esté activo.
-- **Dron:** modo de 3 estados `Off | Auto | Wax (Latch)`. En `Auto`, disparar solo con distancia real `std::abs(noteA - noteB)` en `{5, 7, 12}` semitonos mantenidos `>= 150 ms` (nunca módulo 12 sin control de octava). En `Wax`, fijar las notas retenidas como bordón continuo.
+- **Dron:** modo de 3 estados `Off | Auto | Wax (Latch)`.
+  - **`Auto`:** disparar solo con distancia real `std::abs(noteA - noteB)` en `{5, 7, 12}` semitonos mantenidos `>= 150 ms` (nunca módulo 12 sin control de octava).
+  - **`Wax`, captura:** máximo **2 notas enceradas**. Se memorizan las notas mantenidas `>= 150 ms` mientras haya hueco libre; con 2 memorizadas, ninguna nota larga posterior se encera.
+  - **`Wax`, acoplado al aire:** las cañas enceradas solo suenan con aire activo (alguna tecla pulsada, pedal CC 64 `>= 64`, o CC 2 / CC 11 `>= 10`). Al cesar el aire, puente (*hang*) de 400 ms y después *release* natural hasta el silencio. La memoria se conserva para la siguiente frase.
+  - **`Wax`, limpieza:** la memoria se borra con `Clear Wax`, al cambiar de modo de dron y al reiniciar el audio (`prepareToPlay()` / `releaseResources()`). `Clear Wax` no vuelve a encerar las teclas que ya estaban pulsadas.
+  - **UI:** notas enceradas y notas sonando se publican una vez por bloque como máscaras de bits atómicas (`isNoteWaxed()` / `isNoteSounding()`), sin locks.
 - **Estado y presets:** toda lógica de presets (incluidos presets de reverb y nombre del preset activo) vive y se serializa en `PluginProcessor`, nunca en `PluginEditor`.
 
 ## Gain Staging y salida
