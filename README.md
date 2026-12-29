@@ -33,11 +33,11 @@
 
 ## Download
 
-The latest published package is **[v1.0.1 for Windows](https://github.com/manwell47/khaen/releases/tag/v1.0.1)**.
-It has the previous sound engine and window. This document describes **v1.1.0**; until its package is
-published, [build it from source](#building-from-source).
+Get `Khaen_v1.1.0_Windows.zip` from the
+**[v1.1.0 release](https://github.com/manwell47/khaen/releases/tag/v1.1.0)**. It contains the VST3 plugin, the
+Standalone and the license files. You can also [build it from source](#building-from-source).
 
-See [GitHub Releases](https://github.com/manwell47/khaen/releases) and the [CHANGELOG](CHANGELOG.md).
+For other versions, see [GitHub Releases](https://github.com/manwell47/khaen/releases) and the [CHANGELOG](CHANGELOG.md).
 
 To install the plugin on Windows, copy the whole `Khaen.vst3` folder to `C:\Program Files\Common Files\VST3\`
 and rescan the plugins in your DAW. The Standalone, `Khaen.exe`, runs from any folder.

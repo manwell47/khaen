@@ -7,7 +7,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [1.1.0] — Unreleased
+## [1.1.0] — 2026-12-29
 
 A new version of the sound engine and of the window. In short:
 
@@ -58,6 +58,7 @@ pitch bend range have changed.
 ### Added
 
 - Output peak limiter with a -0.3 dBFS ceiling.
+- The 10 factory presets are exposed to the host as programs.
 - `THIRD_PARTY_LICENSES.md`, with the notices of JUCE, the libraries inside it and the Noto fonts.
 - Drone selector: Off, Auto or Wax (Latch). Wax memorises up to two notes and sounds them only while there is air (keys, sustain pedal or CC 2); *Clear* removes them.
 

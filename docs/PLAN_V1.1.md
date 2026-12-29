@@ -87,4 +87,4 @@
 > - Licencia: GNU AGPL-3.0, con los avisos de JUCE, sus librerías internas y las fuentes Noto en `THIRD_PARTY_LICENSES.md`.
 > - Versión 1.1.0. JUCE no rehacía el recurso de versión de Windows en una carpeta de build ya existente, y los binarios seguían declarando 1.0.1. Corregido en `CMakeLists.txt` y vigilado por el test `Khaen.version`.
 > - CPU final con 16 voces, en % de un núcleo (`KhaenDspTest benchmark`, ejecutado solo): motor 3.32 a 48 kHz y 6.66 a 96 kHz; plugin con todos los efectos (Breath of Laos) 4.64 y 9.28.
-> - Al publicar: poner la fecha de la 1.1.0 en `CHANGELOG.md`, actualizar la descarga del `README.md` e incluir `LICENSE` y `THIRD_PARTY_LICENSES.md` en el ZIP.
+> - Publicación (2026-12-29): `CHANGELOG.md` con fecha y descarga del `README.md` apuntando a la release `v1.1.0`, que hay que crear en GitHub tras el merge. El ZIP incluye `LICENSE` y `THIRD_PARTY_LICENSES.md`.
