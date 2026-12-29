@@ -1,7 +1,8 @@
 #include "FreeReedModel.h"
 
 //==============================================================================
-FreeReedModel::FreeReedModel()
+FreeReedModel::FreeReedModel (BreathState& breath)
+    : m_breath(breath)
 {
     reset();
 }
@@ -293,25 +294,19 @@ void FreeReedModel::noteOn (float midiNote, float velocity)
             break;
         }
     }
-    m_mechanicalPopPhase = 0.f;    // Dynamic 2-Octave Keyboard Adaptability:
-    int intNote = static_cast<int>(std::round(midiNote));
+    m_mechanicalPopPhase = 0.f;
 
-    if (!s_hasSustainedBassNote)
-    {
-        s_baseOctaveNote = (intNote / 12) * 12;
-    }
-
-    if (s_hasSustainedBassNote)
+    if (m_breath.sustainedBass.load(std::memory_order_relaxed))
     {
         // When an intentional bass drone is held with melody, lock to continuous Inhale (Suction)
-        s_globalBreathPhase = juce::MathConstants<float>::pi;
+        m_breath.phase.store(juce::MathConstants<float>::pi, std::memory_order_relaxed);
         m_respiratoryPhase  = juce::MathConstants<float>::pi;
         m_suctionTransient  = 1.0f;
     }
     else
     {
         // Default Solo/Melodic note: pure EXHALE (Blow stroke)
-        s_globalBreathPhase = 0.0f;
+        m_breath.phase.store(0.0f, std::memory_order_relaxed);
         m_respiratoryPhase  = 0.0f;
         m_suctionTransient  = 0.0f;
     }
@@ -364,21 +359,24 @@ void FreeReedModel::noteOff (float releaseTime)
 
 void FreeReedModel::retriggerBreathPulse (float velocity, BreathDirection dir)
 {
+    // A voice that is releasing or idle has no note any more: reviving it would leave it hanging
+    if (!isSustaining())
+        return;
+
     m_noteVelocity = velocity;
-    m_releasing = false;
     m_articulationTimer = -1.f; // Reset choke timer
 
     // Direct Keyswitch Forced Respiration
     if (dir == BreathDirection::Inhale)
     {
-        s_globalBreathPhase = juce::MathConstants<float>::pi;
+        m_breath.phase.store(juce::MathConstants<float>::pi, std::memory_order_relaxed);
         m_respiratoryPhase  = juce::MathConstants<float>::pi;
         m_suctionTransient  = 1.0f;
         m_inhaleBlend       = 1.0f;
     }
     else
     {
-        s_globalBreathPhase = 0.0f;
+        m_breath.phase.store(0.0f, std::memory_order_relaxed);
         m_respiratoryPhase  = 0.0f;
         m_suctionTransient  = 0.0f;
         m_inhaleBlend       = 0.0f;
@@ -409,7 +407,7 @@ float FreeReedModel::processSample()
         return d;
     };
 
-    if (s_hasSustainedBassNote)
+    if (m_breath.sustainedBass.load(std::memory_order_relaxed))
     {
         // Smoothly and swiftly glide/lock to pure Inhale (Succión) at PI
         float targetPhase = juce::MathConstants<float>::pi;
@@ -419,7 +417,7 @@ float FreeReedModel::processSample()
     else
     {
         // Solo/Melodic: Follow global breath phase (Exhale at 0.0 or Keyswitch)
-        float targetPhase = s_globalBreathPhase;
+        float targetPhase = m_breath.phase.load(std::memory_order_relaxed);
         float diff = wrapPi (targetPhase - m_respiratoryPhase);
         m_respiratoryPhase += 0.02f * diff;
     }
@@ -427,7 +425,7 @@ float FreeReedModel::processSample()
     if (!std::isfinite (m_respiratoryPhase))
         m_respiratoryPhase = 0.0f;
 
-    s_globalBreathPhase = m_respiratoryPhase;
+    m_breath.phase.store(m_respiratoryPhase, std::memory_order_relaxed);
 
     // Smooth Inhale/Exhale cross-fade factor: [0.0 = pure Exhale .. 1.0 = pure Inhale]
     m_inhaleBlend = 0.5f * (1.0f - std::cos(m_respiratoryPhase));
@@ -626,11 +624,7 @@ float FreeReedModel::processSample()
 
     // 9. Output DC-blocking and Clean Acoustic Gain Staging
     float cleanAcoustic = m_dcBlocker.process(fVT);
-    float outSample = cleanAcoustic * 0.22f; // Calibrated: single note ~ -12 dBFS, full polyphonic chords ~ -6 to -4 dBFS
-
-    // Gentle soft-limiter only at extreme safety peaks
-    if (std::abs(outSample) > 0.95f)
-        outSample = std::tanh(outSample);
+    float outSample = cleanAcoustic * 0.22f; // Polyphony gain and peak limiting come later (KhaenSynthesiser, OutputLimiter)
 
     // 10. Natural Organic Silky Amplitude Envelope (smoothstep S-curve for soft fade-in)
     if (!m_releasing)

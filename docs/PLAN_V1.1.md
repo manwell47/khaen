@@ -9,21 +9,27 @@
 - [x] Mover todas las salidas PNG/WAV de tests a `std::filesystem::temp_directory_path() / "khaen_tests"`
 - [x] Corregir `getNumPrograms()` para exponer los 10 presets y exigir `RMS > -60 dBFS` + `std::isfinite` en Test 14
 
-> **Estado al cerrar la Fase 0:** la suite termina en rojo (código de salida 1) por un único fallo conocido, el Test 14c.
+> **Estado al cerrar la Fase 0:** la suite termina en rojo (código de salida 1) por un único fallo conocido, el Test 14c (corregido después, en la Fase 1).
 > - 14a (10 programas expuestos al host): en verde.
 > - 14b (instancia nueva por render, 10 presets × 24 configuraciones): 240/240 con señal finita y audible.
 > - 14c (la misma instancia, con `prepareToPlay()` repetido): 234/240 renders en silencio. Reproduce el bug de pérdida de voces de la Fase 1. Cada `prepareToPlay()` con 3 notas sonando pierde 3 de las 16 voces, así que la instancia queda muda a partir del 7.º render. No se ha corregido aquí a propósito.
 
 ## Fase 1: Estabilidad Crítica y Real-Time (P0)
-- [ ] Fix notas colgadas tras keyswitch en release + All Notes Off / All Sound Off (`FreeReedModel.cpp:368`)
-- [ ] Fix pérdida de voces tras reinicios de `prepareToPlay` (`KhaenVoice.cpp:113`) — test en rojo ya disponible: 14c
-- [ ] Activar robo de voces con fade-out suave de 3–5 ms (nota 17+)
-- [ ] Eliminar variables `static` de respiración para aislar instancias (`FreeReedModel.h:192`)
-- [ ] Eliminar asignaciones dinámicas en MIDI y bloqueos en MIDI Learn en el hilo de audio
-- [ ] Evitar que `PluginEditor` sobrescriba reverb al abrirse (`PluginEditor.cpp:586`) y mover presets de reverb al `PluginProcessor`
-- [ ] Persistir nombre/índice del preset activo en `getStateInformation` / `setStateInformation`
-- [ ] Separar Pitch Bend: ±2 st (MIDI estándar, configurable) vs ±48 st (MPE) (`KhaenVoice.cpp:55`)
-- [ ] Recalibrar gain staging por voz + implementar limitador real de salida (-0.3 dBFS) con GR atómico
+- [x] Fix notas colgadas tras keyswitch en release + All Notes Off / All Sound Off (`FreeReedModel.cpp:368`)
+- [x] Fix pérdida de voces tras reinicios de `prepareToPlay` (`KhaenVoice.cpp:113`) — test en rojo ya disponible: 14c
+- [x] Activar robo de voces con fade-out suave de 3–5 ms (nota 17+)
+- [x] Eliminar variables `static` de respiración para aislar instancias (`FreeReedModel.h:192`)
+- [x] Eliminar asignaciones dinámicas en MIDI y bloqueos en MIDI Learn en el hilo de audio
+- [x] Evitar que `PluginEditor` sobrescriba reverb al abrirse (`PluginEditor.cpp:586`) y mover presets de reverb al `PluginProcessor`
+- [x] Persistir nombre/índice del preset activo en `getStateInformation` / `setStateInformation`
+- [x] Separar Pitch Bend: ±2 st (MIDI estándar, configurable) vs ±48 st (MPE) (`KhaenVoice.cpp:55`)
+- [x] Recalibrar gain staging por voz + implementar limitador real de salida (-0.3 dBFS) con GR atómico
+
+> **Estado al cerrar la Fase 1:** toda la suite en verde, incluido el Test 14c. Los tests nuevos son los 15–23 (`Tests/Phase1Test.cpp`).
+> - `KhaenSynthesiser` ya no deriva de `juce::MPESynthesiser`, que toma un lock en cada bloque y reserva memoria por nota. Ahora es un gestor propio de 16 voces fijas.
+> - El Test 22 cuenta las reservas de memoria y los locks dentro de `processBlock`: 0 y 0.
+> - Pendiente para la Fase 3: `pitchBendRange` (1–48 st) y la reducción de ganancia del limitador todavía no tienen control ni medidor en la interfaz.
+> - Pendiente para la Fase 4: escucha crítica y prueba en un DAW real. En esta fase solo hay verificación automática.
 
 ## Fase 2: DSP, Controles Muertos y Rendimiento (P1)
 - [ ] Optimizar `FreeReedModel.cpp:548`: bajar CPU de 16 voces @ 48 kHz de 74 % a < 15 % (y < 35 % @ 96 kHz)

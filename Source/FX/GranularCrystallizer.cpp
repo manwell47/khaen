@@ -25,12 +25,26 @@ void GranularCrystallizer::reset()
 {
     m_capWritePos   = 0;
     m_delWritePos   = 0;
+    m_capFilled     = 0;
+    m_delFilled     = 0;
     m_frozenReadPos = 0.f;
     m_frozenSize    = 0;
     m_isFrozen      = false;
     m_grainPhase    = 0.f;
     m_grainReadCursor = 0;
     m_fbLPL = m_fbLPR = 0.f;
+}
+
+void GranularCrystallizer::advanceCapture() noexcept
+{
+    m_capWritePos = (m_capWritePos + 1) % m_capBufSize;
+    m_capFilled   = juce::jmin(m_capBufSize, m_capFilled + 1);
+}
+
+void GranularCrystallizer::advanceDelay() noexcept
+{
+    m_delWritePos = (m_delWritePos + 1) % m_delBufSize;
+    m_delFilled   = juce::jmin(m_delBufSize, m_delFilled + 1);
 }
 
 void GranularCrystallizer::setParameters (const Parameters& p)
@@ -50,8 +64,9 @@ void GranularCrystallizer::triggerFreeze (bool on)
         for (int i = 0; i < loopSamples; ++i)
         {
             int idx = (m_capWritePos - loopSamples + i + m_capBufSize) % m_capBufSize;
-            m_frozenL[i] = m_capBufL[idx];
-            m_frozenR[i] = m_capBufR[idx];
+            const bool captured = loopSamples - i <= m_capFilled;
+            m_frozenL[i] = captured ? m_capBufL[idx] : 0.f;
+            m_frozenR[i] = captured ? m_capBufR[idx] : 0.f;
         }
         m_frozenReadPos = 0.f;
     }
@@ -67,6 +82,9 @@ float GranularCrystallizer::readCircular (const std::vector<float>& buf,
 
     int intDelay = static_cast<int>(delaySamples);
     float frac   = delaySamples - static_cast<float>(intDelay);
+
+    if (intDelay + 1 > m_delFilled)
+        return 0.f;
 
     int idx0 = (writePos - intDelay) % bufSize;
     if (idx0 < 0) idx0 += bufSize;
@@ -94,6 +112,12 @@ float GranularCrystallizer::pitchShift (const std::vector<float>& buf,
     int   i0  = static_cast<int>(rp) % bufSize;
     int   i1  = (i0 + 1) % bufSize;
     float frac = rp - std::floor(rp);
+
+    // Age of the older of the two samples (the write position itself holds the oldest one)
+    const int age = (readBase - i0 + bufSize - 1) % bufSize + 1;
+    if (age > m_delFilled)
+        return 0.f;
+
     return buf[i0] * (1.f - frac) + buf[i1] * frac;
 }
 
@@ -117,8 +141,9 @@ void GranularCrystallizer::processModeReverseEcho (float* L, float* R, int n)
         float win   = 0.5f * (1.f - std::cos(juce::MathConstants<float>::twoPi * phase));
 
         int revIdx = (m_capWritePos - m_grainReadCursor + m_capBufSize) % m_capBufSize;
-        float grainL = m_capBufL[revIdx] * win;
-        float grainR = m_capBufR[revIdx] * win;
+        const bool captured = m_grainReadCursor <= m_capFilled;
+        float grainL = captured ? m_capBufL[revIdx] * win : 0.f;
+        float grainR = captured ? m_capBufR[revIdx] * win : 0.f;
 
         m_grainReadCursor--;
         if (m_grainReadCursor < 0) m_grainReadCursor = grainSamples;
@@ -133,8 +158,8 @@ void GranularCrystallizer::processModeReverseEcho (float* L, float* R, int n)
         m_delBufL[m_delWritePos] = std::tanh(grainL + fbL * m_params.feedback);
         m_delBufR[m_delWritePos] = std::tanh(grainR + fbR * m_params.feedback);
 
-        m_capWritePos = (m_capWritePos + 1) % m_capBufSize;
-        m_delWritePos = (m_delWritePos + 1) % m_delBufSize;
+        advanceCapture();
+        advanceDelay();
 
         L[i] = L[i] + fbL * m_params.mix;
         R[i] = R[i] + fbR * m_params.mix;
@@ -171,8 +196,8 @@ void GranularCrystallizer::processModePitchFeedback (float* L, float* R, int n)
         m_delBufL[m_delWritePos] = std::tanh(L[i] + m_fbLPL * m_params.feedback);
         m_delBufR[m_delWritePos] = std::tanh(R[i] + m_fbLPR * m_params.feedback);
 
-        m_capWritePos = (m_capWritePos + 1) % m_capBufSize;
-        m_delWritePos = (m_delWritePos + 1) % m_delBufSize;
+        advanceCapture();
+        advanceDelay();
 
         L[i] = L[i] + fbL * m_params.mix;
         R[i] = R[i] + fbR * m_params.mix;
@@ -184,9 +209,11 @@ void GranularCrystallizer::processModeGlitchedFreeze (float* L, float* R, int n)
 {
     // Always capture to buffer (so we have fresh material to freeze)
     for (int i = 0; i < n; ++i)
-        m_capBufL[m_capWritePos] = L[i],
-        m_capBufR[m_capWritePos] = R[i],
-        m_capWritePos = (m_capWritePos + 1) % m_capBufSize;
+    {
+        m_capBufL[m_capWritePos] = L[i];
+        m_capBufR[m_capWritePos] = R[i];
+        advanceCapture();
+    }
 
     // Apply freeze trigger if set in params
     if (m_params.freezeGate != m_isFrozen)

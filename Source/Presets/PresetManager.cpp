@@ -122,10 +122,20 @@ juce::StringArray PresetManager::getPresetNames() const
 }
 
 //==============================================================================
+void PresetManager::restoreActivePreset (const juce::String& name, int index)
+{
+    const int byName = getPresetNames().indexOf(name);
+    if (byName >= 0)
+        m_currentIndex = byName;
+    else if (juce::isPositiveAndBelow(index, getNumPresets()))
+        m_currentIndex = index;
+}
+
+//==============================================================================
 void PresetManager::loadPreset (int index, juce::AudioProcessorValueTreeState& apvts)
 {
     m_currentIndex = juce::jlimit(0, static_cast<int>(m_presets.size()) - 1, index);
-    applyPhysicsToApvts(m_presets[m_currentIndex], apvts);
+    applyPhysicsToApvts(getPreset(m_currentIndex), apvts);
 }
 
 //==============================================================================

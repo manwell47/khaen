@@ -1,12 +1,14 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "DSP/KhaenSynthesiser.h"
+#include "DSP/OutputLimiter.h"
 #include "FX/TapeDelay.h"
 #include "FX/Harmonizer.h"
 #include "FX/GranularCrystallizer.h"
 #include "FX/ReverbEngine.h"
 #include "Presets/PresetManager.h"
 #include "MIDI/MidiCCManager.h"
+#include "MIDI/RealtimeParameterBridge.h"
 #include "DSP/SpectralAnalyzer.h"
 
 //==============================================================================
@@ -18,15 +20,16 @@ juce::String getMusicalIntervalName (float semitones);
  * KhaenAudioProcessor — Main Audio Processor
  *
  * Architecture:
- *   MIDI In → MPE Synthesiser (16 KhaenVoice)
+ *   MIDI In → KhaenSynthesiser (16 KhaenVoice, standard MIDI or MPE)
  *          → Post-FX Bus: TapeDelay → Harmonizer → GranularCrystallizer → ReverbEngine
- *          → Audio Out
+ *          → Master volume → OutputLimiter → Audio Out
  *
  * All parameters managed by APVTS.
  * Latency reported to host (Cubase Pro compatible).
  * supportsMPE() returns true.
  */
-class KhaenAudioProcessor : public juce::AudioProcessor
+class KhaenAudioProcessor : public juce::AudioProcessor,
+                            private juce::AudioProcessorValueTreeState::Listener
 {
 public:
     //==========================================================================
@@ -87,6 +90,12 @@ public:
     /** Get the current output RMS level (for VU meter) */
     float getOutputRms() const noexcept { return m_outputRms.load(); }
 
+    /** Limiter gain reduction in the last block, in positive dB (0 = idle). Lock-free. */
+    float getGainReductionDb() const noexcept { return m_limiter.getGainReductionDb(); }
+
+    /** Peak level in the last block just before the limiter, in dBFS. Lock-free. */
+    float getPreLimiterPeakDb() const noexcept { return m_limiter.getInputPeakDb(); }
+
     /** Get raw audio sample for waveform visualizer (ring buffer) */
     float getVisualizerSample() noexcept;
 
@@ -94,8 +103,9 @@ public:
     float getActiveNoteNumber() const noexcept { return m_activeNoteNumber.load(); }
 
     /** Get instantaneous global breath cycle phase and inhale/exhale direction */
-    float getBreathPhase() const noexcept { return FreeReedModel::getGlobalBreathPhase(); }
-    bool  isBreathInhale() const noexcept { return FreeReedModel::isGlobalInhale(); }
+    float getBreathPhase() const noexcept { return m_synth.getBreathState().phase.load(std::memory_order_relaxed); }
+    bool  isBreathInhale() const noexcept { return m_synth.getBreathState().isInhale(); }
+    bool  isSustainedBassHeld() const noexcept { return m_synth.getBreathState().sustainedBass.load(std::memory_order_relaxed); }
     float getKeyswitchPulseFlash() const noexcept { return m_keyswitchPulseFlash.load(); }
     int   getLastKeyswitchNote() const noexcept { return m_lastKeyswitchNote.load(); }
 
@@ -132,6 +142,18 @@ private:
     //==========================================================================
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
+    /** Applies a reverb preset as soon as its parameter changes, with or without an editor. */
+    void parameterChanged (const juce::String& parameterID, float newValue) override;
+
+    /** Updates the UI state and controller mappings from the incoming MIDI. */
+    void trackMidi (const juce::MidiBuffer& midi);
+
+    /** Runs the effect chain, including the fade-out of its tails after a panic message. */
+    void processEffects (juce::AudioBuffer<float>& buffer);
+    void startTailFade (float milliseconds) noexcept;
+    void resetEffects();
+    void silenceVoices();
+
     /** Map APVTS parameters to DSP modules */
     void syncParameters();
 
@@ -140,6 +162,7 @@ private:
 
     //==========================================================================
     juce::AudioProcessorValueTreeState m_apvts;
+    RealtimeParameterBridge m_parameterBridge;
 
     KhaenSynthesiser     m_synth;
     TapeDelay            m_tapeDelay;
@@ -147,7 +170,8 @@ private:
     GranularCrystallizer m_crystallizer;
     ReverbEngine         m_reverb;
     PresetManager        m_presetManager;
-    MidiCCManager        m_midiCCManager;
+    OutputLimiter        m_limiter;
+    MidiCCManager        m_midiCCManager { m_parameterBridge };
     SpectralAnalyzer     m_spectralAnalyzer;
 
     // Visualizer ring buffer (lock-free)
@@ -169,62 +193,71 @@ private:
 
     // Active held notes tracking for bass suction lock
     std::array<bool, 128> m_heldNotes {};
-    int m_heldBassNoteCount = 0;
 
-    // Parameter raw pointers (lock-free access in processBlock)
-    std::atomic<float>* m_pReedStiffness  = nullptr;
-    std::atomic<float>* m_pBoreDiameter   = nullptr;
-    std::atomic<float>* m_pBlowPressure   = nullptr;
-    std::atomic<float>* m_pLipDamping     = nullptr;
-    std::atomic<float>* m_pBoreReflection = nullptr;
-    std::atomic<float>* m_pMaterial       = nullptr;
+    // Effect tails after All Notes Off / All Sound Off: the wet signal fades out, then the effects are emptied
+    juce::AudioBuffer<float> m_dryBuffer;
+    float m_tailGain     = 1.f;
+    float m_tailFadeStep = 0.f; // 0 = not fading
 
-    std::atomic<float>* m_pMacroAir         = nullptr;
-    std::atomic<float>* m_pMacroEmbouchure  = nullptr;
-    std::atomic<float>* m_pMacroResonance   = nullptr;
+    // Reverb parameters driven by the reverb presets: size, decay, damp, width, mix
+    std::array<juce::RangedAudioParameter*, 5> m_reverbPresetTargets {};
+    std::atomic<bool> m_restoringState { false };
 
-    std::atomic<float>* m_pBreathSpeed    = nullptr;
-    std::atomic<float>* m_pSuctionBite    = nullptr;
-    std::atomic<float>* m_pAutoInhaleRiff = nullptr;
-    std::atomic<float>* m_pArticulation   = nullptr;
-    std::atomic<float>* m_pTongueContact  = nullptr;
-    std::atomic<float>* m_pVocalTract     = nullptr;
-    std::atomic<float>* m_pVelocitySens   = nullptr;
-    std::atomic<float>* m_pMasterVolume   = nullptr;
+    // Parameter readers (lock-free access in processBlock)
+    RealtimeParameterBridge::Reader m_pReedStiffness;
+    RealtimeParameterBridge::Reader m_pBoreDiameter;
+    RealtimeParameterBridge::Reader m_pBlowPressure;
+    RealtimeParameterBridge::Reader m_pLipDamping;
+    RealtimeParameterBridge::Reader m_pBoreReflection;
+    RealtimeParameterBridge::Reader m_pMaterial;
 
-    std::atomic<float>* m_pDelayTime        = nullptr;
-    std::atomic<float>* m_pDelayFeedback    = nullptr;
-    std::atomic<float>* m_pDelayMix         = nullptr;
-    std::atomic<float>* m_pDelayPingPong    = nullptr;
-    std::atomic<float>* m_pDelayWow         = nullptr;
-    std::atomic<float>* m_pDelayFlutter     = nullptr;
-    std::atomic<float>* m_pDelayBypass      = nullptr;
-    std::atomic<float>* m_pDelaySync        = nullptr;
-    std::atomic<float>* m_pDelayDivision    = nullptr;
+    RealtimeParameterBridge::Reader m_pMacroAir;
+    RealtimeParameterBridge::Reader m_pMacroEmbouchure;
+    RealtimeParameterBridge::Reader m_pMacroResonance;
 
-    std::atomic<float>* m_pHarmonShift      = nullptr;
-    std::atomic<float>* m_pHarmonMix        = nullptr;
-    std::atomic<float>* m_pHarmonVoices     = nullptr;
-    std::atomic<float>* m_pHarmonDetune     = nullptr;
-    std::atomic<float>* m_pHarmonBypass     = nullptr;
+    RealtimeParameterBridge::Reader m_pBreathSpeed;
+    RealtimeParameterBridge::Reader m_pSuctionBite;
+    RealtimeParameterBridge::Reader m_pAutoInhaleRiff;
+    RealtimeParameterBridge::Reader m_pArticulation;
+    RealtimeParameterBridge::Reader m_pTongueContact;
+    RealtimeParameterBridge::Reader m_pVocalTract;
+    RealtimeParameterBridge::Reader m_pVelocitySens;
+    RealtimeParameterBridge::Reader m_pMasterVolume;
+    RealtimeParameterBridge::Reader m_pPitchBendRange;
 
-    std::atomic<float>* m_pCrystalGrain    = nullptr;
-    std::atomic<float>* m_pCrystalDelay    = nullptr;
-    std::atomic<float>* m_pCrystalFeedback = nullptr;
-    std::atomic<float>* m_pCrystalMix      = nullptr;
-    std::atomic<float>* m_pCrystalMode     = nullptr;
-    std::atomic<float>* m_pCrystalFreeze   = nullptr;
-    std::atomic<float>* m_pCrystalPitch    = nullptr;
-    std::atomic<float>* m_pCrystalLoopMs   = nullptr;
-    std::atomic<float>* m_pCrystalBypass   = nullptr;
+    RealtimeParameterBridge::Reader m_pDelayTime;
+    RealtimeParameterBridge::Reader m_pDelayFeedback;
+    RealtimeParameterBridge::Reader m_pDelayMix;
+    RealtimeParameterBridge::Reader m_pDelayPingPong;
+    RealtimeParameterBridge::Reader m_pDelayWow;
+    RealtimeParameterBridge::Reader m_pDelayFlutter;
+    RealtimeParameterBridge::Reader m_pDelayBypass;
+    RealtimeParameterBridge::Reader m_pDelaySync;
+    RealtimeParameterBridge::Reader m_pDelayDivision;
 
-    std::atomic<float>* m_pReverbSize      = nullptr;
-    std::atomic<float>* m_pReverbDecay     = nullptr;
-    std::atomic<float>* m_pReverbDamp      = nullptr;
-    std::atomic<float>* m_pReverbWidth     = nullptr;
-    std::atomic<float>* m_pReverbMix       = nullptr;
-    std::atomic<float>* m_pReverbPreset    = nullptr;
-    std::atomic<float>* m_pReverbBypass    = nullptr;
+    RealtimeParameterBridge::Reader m_pHarmonShift;
+    RealtimeParameterBridge::Reader m_pHarmonMix;
+    RealtimeParameterBridge::Reader m_pHarmonVoices;
+    RealtimeParameterBridge::Reader m_pHarmonDetune;
+    RealtimeParameterBridge::Reader m_pHarmonBypass;
+
+    RealtimeParameterBridge::Reader m_pCrystalGrain;
+    RealtimeParameterBridge::Reader m_pCrystalDelay;
+    RealtimeParameterBridge::Reader m_pCrystalFeedback;
+    RealtimeParameterBridge::Reader m_pCrystalMix;
+    RealtimeParameterBridge::Reader m_pCrystalMode;
+    RealtimeParameterBridge::Reader m_pCrystalFreeze;
+    RealtimeParameterBridge::Reader m_pCrystalPitch;
+    RealtimeParameterBridge::Reader m_pCrystalLoopMs;
+    RealtimeParameterBridge::Reader m_pCrystalBypass;
+
+    RealtimeParameterBridge::Reader m_pReverbSize;
+    RealtimeParameterBridge::Reader m_pReverbDecay;
+    RealtimeParameterBridge::Reader m_pReverbDamp;
+    RealtimeParameterBridge::Reader m_pReverbWidth;
+    RealtimeParameterBridge::Reader m_pReverbMix;
+    RealtimeParameterBridge::Reader m_pReverbPreset;
+    RealtimeParameterBridge::Reader m_pReverbBypass;
     
     std::atomic<int>    m_midiActivity {0};
     double              m_sampleRate { 44100.0 };

@@ -1,37 +1,109 @@
 #pragma once
 #include <JuceHeader.h>
+#include <array>
+#include <memory>
 #include "KhaenVoice.h"
 
 //==============================================================================
 /**
- * KhaenSynthesiser — MPE Synthesiser
+ * KhaenSynthesiser: 16-voice allocator for standard MIDI and MPE.
  *
- * Manages a pool of 16 KhaenVoice instances for full MPE polyphony.
- * Configures MPE zones and handles voice allocation.
+ * juce::MPESynthesiser is not used because it takes critical sections in every block
+ * and grows and shrinks its note list on the heap with every note. Here all storage is
+ * fixed: rendering and MIDI handling never allocate or lock.
+ *
+ * Standard MIDI is the default, with a configurable pitch bend range. An MPE
+ * Configuration Message (RPN 6) enables MPE zones, whose member channels bend by
+ * +/-48 semitones unless the controller asks for another range.
+ *
+ * Notes C1-B1 (24-35) are breath keyswitches and never sound.
  */
-class KhaenSynthesiser : public juce::MPESynthesiser
+class KhaenSynthesiser
 {
 public:
     static constexpr int kNumVoices = 16;
+    static constexpr int kDefaultPitchBendRange = 2;
 
     KhaenSynthesiser();
-    ~KhaenSynthesiser() override = default;
 
+    /** Silences every voice and gets ready to play. The MPE zone layout is kept. */
     void prepare (double sampleRate, int blockSize);
 
-    /** Apply parameters to all active and future voices */
+    /** Silences every voice at once and forgets pedals and controllers. */
+    void reset();
+
     void setModelParameters (const FreeReedModel::Parameters& params);
 
-    /** Retrigger breath pulse across all currently sounding voices (0:09-0:27 keyswitch mechanic) */
-    void retriggerAllVoices (float velocity, FreeReedModel::BreathDirection dir);
+    /** Pitch wheel range in semitones for standard MIDI. MPE zones have their own. */
+    void setPitchBendRange (int semitones);
 
-    /** Get raw pointer to a voice (for visualizer access) */
-    KhaenVoice* getVoice (int index);
+    /** When enabled (the default), a note beyond the 16th recycles the oldest voice. */
+    void setNoteStealingEnabled (bool shouldSteal) noexcept { m_stealing = shouldSteal; }
+
+    bool isMpeActive() const noexcept { return m_zones.isActive(); }
+
+    /** Replaces the contents of the buffer. Events are applied at their exact sample position. */
+    void renderNextBlock (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi);
+
+    /** Breathing state shared by the voices of this instance only. */
+    FreeReedModel::BreathState&       getBreathState()       noexcept { return m_breath; }
+    const FreeReedModel::BreathState& getBreathState() const noexcept { return m_breath; }
+
+    //==========================================================================
+    static constexpr bool isKeyswitch (int note) noexcept { return note >= 24 && note <= 35; }
+    static FreeReedModel::BreathDirection getKeyswitchDirection (int note) noexcept;
 
 private:
-    double m_sampleRate = 44100.0;
-    int    m_blockSize  = 512;
-    FreeReedModel::Parameters m_params;
+    struct Channel
+    {
+        float bend      = 0.f;   // -1 .. 1
+        float pressure  = 0.f;
+        float timbre    = 0.5f;
+        bool  sustain   = false;
+        bool  sostenuto = false;
+    };
 
-    std::vector<KhaenVoice*> m_voicePtrs; // non-owning, JUCE owns via addVoice
+    void handleMidiMessage (const juce::MidiMessage& m);
+    void handleController (int channel, int number, int value);
+    void noteOn (int channel, int note, float velocity);
+    void noteOff (int channel, int note);
+    void allNotesOff();
+    void allSoundOff();
+    void resetControllers (int channel);
+
+    void setBend (int channel, float bend);
+    void setPressure (int channel, float pressure);
+    void setTimbre (int channel, float timbre);
+    void setSustain (int channel, bool down);
+    void setSostenuto (int channel, bool down);
+
+    KhaenVoice* findIdleVoice() const noexcept;
+    KhaenVoice* findVoiceToSteal() const noexcept;
+
+    /** True if a message on `channel` affects a note on `noteChannel` (an MPE master channel affects its whole zone). */
+    bool  affects (int channel, int noteChannel) const noexcept;
+    bool  isMasterChannel (int channel) const noexcept;
+    juce::MPEZone zoneFor (int channel) const noexcept;
+    float bendInSemitones (int channel) const noexcept;
+    bool  isPedalHolding (const KhaenVoice& voice) const noexcept;
+    void  releaseUnheldVoices();
+
+    void  renderVoices (float* output, int numSamples);
+    float getPolyphonyGain() const noexcept;
+
+    Channel& state (int channel) noexcept             { return m_channels[static_cast<size_t>(channel - 1)]; }
+    const Channel& state (int channel) const noexcept { return m_channels[static_cast<size_t>(channel - 1)]; }
+
+    FreeReedModel::BreathState m_breath;
+    std::array<std::unique_ptr<KhaenVoice>, kNumVoices> m_voices; // created once, in the constructor
+    std::array<Channel, 16> m_channels;
+    juce::MPEZoneLayout m_zones;
+
+    juce::uint64 m_noteCounter   = 0;
+    int          m_bendRange     = kDefaultPitchBendRange;
+    bool         m_stealing      = true;
+
+    float m_polyGain       = 1.f;
+    float m_polyGainCoeff  = 0.01f;
+    bool  m_wasSilent      = true;
 };

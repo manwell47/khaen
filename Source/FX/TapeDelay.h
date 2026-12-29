@@ -35,6 +35,7 @@ public:
     ~TapeDelay() = default;
 
     void prepare (double sampleRate, int blockSize);
+    /** Empties the delay line in constant time, so it is safe on the audio thread */
     void reset();
     void setParameters (const Parameters& p);
 
@@ -49,6 +50,7 @@ private:
     std::vector<float> m_bufL, m_bufR;
     int   m_writeL = 0, m_writeR = 0;
     int   m_bufSize = 0;
+    int   m_filled  = 0;   // samples written since reset(); anything older reads as silence
 
     // Smoothed delay times
     float m_smoothDelayL = 0.f;

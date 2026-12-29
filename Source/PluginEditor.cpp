@@ -78,7 +78,7 @@ void KhaenEditor::buildHeader()
     for (int i = 0; i < names.size(); ++i)
         m_presetBox.addItem(names[i], i + 1);
 
-    m_presetBox.setSelectedId(1, juce::dontSendNotification);
+    m_presetBox.setSelectedItemIndex(m_proc.getCurrentProgram(), juce::dontSendNotification);
     m_presetBox.addListener(this);
 
     m_prevPreset.addListener(this);
@@ -583,22 +583,7 @@ void KhaenEditor::buildReverbPanel()
     m_reverbBypassBtn.setColour(juce::ToggleButton::textColourId, kTextDim);
     m_reverbBypassBtn.setColour(juce::ToggleButton::tickColourId,   kCopper);
 
-    m_reverbPresetCombo.onChange = [this]()
-    {
-        int selectedIdx = m_reverbPresetCombo.getSelectedItemIndex();
-        if (selectedIdx >= 0 && selectedIdx <= 4)
-        {
-            ReverbEngine::Parameters rp;
-            ReverbEngine::applyLaosPreset(selectedIdx, rp);
-            auto& ap = m_proc.getAPVTS();
-            if (auto* p = ap.getParameter("reverbSize"))  p->setValueNotifyingHost(p->convertTo0to1(rp.size));
-            if (auto* p = ap.getParameter("reverbDecay")) p->setValueNotifyingHost(p->convertTo0to1(rp.decay));
-            if (auto* p = ap.getParameter("reverbDamp"))  p->setValueNotifyingHost(p->convertTo0to1(rp.damp));
-            if (auto* p = ap.getParameter("reverbWidth")) p->setValueNotifyingHost(p->convertTo0to1(rp.width));
-            if (auto* p = ap.getParameter("reverbMix"))   p->setValueNotifyingHost(p->convertTo0to1(rp.mix));
-        }
-    };
-
+    // The processor applies the preset values when the reverbPreset parameter changes
     m_attRevSize    = std::make_unique<SliderAtt>(apvts, "reverbSize",   m_knobRevSize.knob);
     m_attRevDecay   = std::make_unique<SliderAtt>(apvts, "reverbDecay",  m_knobRevDecay.knob);
     m_attRevDamp    = std::make_unique<SliderAtt>(apvts, "reverbDamp",   m_knobRevDamp.knob);
@@ -765,14 +750,14 @@ void KhaenEditor::buttonClicked (juce::Button* btn)
     if (btn == &m_prevPreset)
     {
         int idx = juce::jmax(0, m_presetBox.getSelectedItemIndex() - 1);
-        m_presetBox.setSelectedItemIndex(idx);
+        m_presetBox.setSelectedItemIndex(idx, juce::dontSendNotification);
         m_proc.loadPreset(idx);
     }
     if (btn == &m_nextPreset)
     {
         int idx = juce::jmin(m_proc.getPresetManager().getNumPresets() - 1,
                              m_presetBox.getSelectedItemIndex() + 1);
-        m_presetBox.setSelectedItemIndex(idx);
+        m_presetBox.setSelectedItemIndex(idx, juce::dontSendNotification);
         m_proc.loadPreset(idx);
     }
     if (btn == &m_helpBtn)
@@ -791,6 +776,10 @@ void KhaenEditor::buttonClicked (juce::Button* btn)
 
 void KhaenEditor::timerCallback()
 {
+    // Follow preset changes made by the host (program change, project reload)
+    if (!m_presetBox.isPopupActive() && m_presetBox.getSelectedItemIndex() != m_proc.getCurrentProgram())
+        m_presetBox.setSelectedItemIndex(m_proc.getCurrentProgram(), juce::dontSendNotification);
+
     // Tap tempo LED pulse animation
     float flash = m_proc.getTapFlash();
     if (flash > 0.01f)

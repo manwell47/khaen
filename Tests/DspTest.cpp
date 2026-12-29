@@ -1,6 +1,7 @@
 #include <JuceHeader.h>
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
+#include "TestSuites.h"
 #include <iostream>
 #include <vector>
 #include <cmath>
@@ -88,12 +89,52 @@ namespace
         }
         return result;
     }
+
+    /**
+     * Tests 14b / 14c: renders every preset under many host configurations, either on a new
+     * instance each time or re-preparing the same one (which must never lose voices).
+     */
+    bool sweepHostConfigs(bool reuseInstance, int shard = 0, int numShards = 1)
+    {
+        std::cout << "\n--- Test 14b/14c: Host Configuration Robustness (44.1-192 kHz, blocks 64-2048, mono/stereo) ---" << std::endl;
+        int numRenders = 0, numNonFinite = 0, numHung = 0, numSilent = 0;
+        float quietestDb = 200.0f;
+
+        auto sharedProc = std::make_unique<KhaenAudioProcessor>();
+
+        for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 })
+            for (int bs : { 64, 512, 2048 })
+                for (int numCh : { 1, 2 })
+                    for (int preset = shard; preset < sharedProc->getNumPrograms(); preset += numShards)
+                    {
+                        std::unique_ptr<KhaenAudioProcessor> freshProc;
+                        if (! reuseInstance)
+                            freshProc = std::make_unique<KhaenAudioProcessor>();
+
+                        const auto r = renderPresetChord(reuseInstance ? *sharedProc : *freshProc, preset, sr, bs, numCh);
+                        ++numRenders;
+                        numNonFinite += r.finite ? 0 : 1;
+                        numHung      += r.hung() ? 1 : 0;
+                        numSilent    += r.audible() ? 0 : 1;
+                        quietestDb    = std::min(quietestDb, r.rmsDb);
+
+                        if (! r.passed() && numNonFinite + numHung + numSilent <= 3)
+                            std::cout << "  [FAIL] render #" << numRenders << " preset=" << preset << " sr=" << sr
+                                      << " block=" << bs << " ch=" << numCh << " | finite=" << (r.finite ? "yes" : "no")
+                                      << " rms=" << r.rmsDb << " dBFS maxBlock=" << r.maxBlockMs << " ms" << std::endl;
+                    }
+
+        const bool pass = numRenders > 0 && numNonFinite == 0 && numHung == 0 && numSilent == 0;
+        std::cout << "  " << (reuseInstance ? "14c same instance re-prepared: " : "14b fresh instance per render: ")
+                  << numRenders << " renders | silent (<= " << kMinAudibleDb << " dBFS): " << numSilent
+                  << " | non-finite: " << numNonFinite << " | hung: " << numHung
+                  << " | quietest: " << quietestDb << " dBFS " << (pass ? "[PASS]" : "[FAIL]") << std::endl;
+        return pass;
+    }
 }
 
-int main()
+static int runCoreSuite()
 {
-    juce::ScopedJuceInitialiser_GUI juceInit;
-
     std::cout << "=== Khaen DSP Physical Model, Tape Delay & Polyphony Verification Test ===" << std::endl;
 
     KhaenAudioProcessor processor;
@@ -108,6 +149,9 @@ int main()
     processor.processBlock(buffer, midi);
     float initialRms = buffer.getRMSLevel(0, 0, 512);
     std::cout << "1. Initial Silence RMS: " << initialRms << std::endl;
+
+    // The level limits in this suite follow the Phase 1 gain staging: a single note is 0.58x the
+    // v1.0 level, and n notes together are scaled by a further 1/sqrt(n). Test 21 checks the calibration.
 
     // 2. Multi-Octave Pitch Range Test
     int testPitches[] = { 36, 48, 60, 69, 72, 84, 96 }; // C2 to C7
@@ -145,7 +189,7 @@ int main()
         }
 
         std::cout << "  Note " << pitchNames[p] << " -> Peak RMS: " << pitchPeakRms;
-        if (pitchPeakRms >= 0.05f && pitchPeakRms <= 0.65f)
+        if (pitchPeakRms >= 0.03f && pitchPeakRms <= 0.38f)
         {
             std::cout << " [PASS (Clean Headroom)]" << std::endl;
         }
@@ -248,9 +292,9 @@ int main()
         }
     }
 
-    std::cout << "  4-Note Chord Peak RMS: " << chordMaxRms << " (nominal headroom 0.20 - 1.00)" << std::endl;
+    std::cout << "  4-Note Chord Peak RMS: " << chordMaxRms << " (nominal headroom 0.05 - 0.50)" << std::endl;
     std::cout << "  Visualizer RingBuffer Active Samples: " << nonZeroVisSamples << " (expect > 0)" << std::endl;
-    bool chordPass = (chordMaxRms >= 0.20f && chordMaxRms <= 1.00f);
+    bool chordPass = (chordMaxRms >= 0.05f && chordMaxRms <= 0.50f);
 
     // Release all chord notes
     midi.clear();
@@ -372,7 +416,7 @@ int main()
     }
     float bypassTailRms = buffer.getRMSLevel(0, 0, 512);
     std::cout << "  FX Bypass Active RMS: " << bypassActiveRms << " | Tail after 25 blocks: " << bypassTailRms << std::endl;
-    bool bypassPass = (bypassActiveRms > 0.08f && bypassTailRms < 0.005f);
+    bool bypassPass = (bypassActiveRms > 0.045f && bypassTailRms < 0.005f);
     std::cout << "  Bypass Zero-Tail Verification: " << (bypassPass ? "CLEAN BYPASS [PASS]" : "LEAKY TAIL [FAIL]") << std::endl;
 
     // Reset bypass params to OFF and mixes to zero
@@ -438,7 +482,7 @@ int main()
     processor.processBlock(buffer, midi);
     for (int b = 0; b < 15; ++b) { midi.clear(); buffer.clear(); processor.processBlock(buffer, midi); }
 
-    bool breathPass = (maxBreathRms > 0.08f);
+    bool breathPass = (maxBreathRms > 0.045f);
     std::cout << "  Continuous Respiratory Peak RMS: " << maxBreathRms << std::endl;
 
     // 2-Octave Keyboard Block Bass Note Inhale / Suction Lock Test across multiple transpositions
@@ -468,14 +512,14 @@ int main()
         midi.addEvent(juce::MidiMessage::noteOn(1, baseNote + 14, (juce::uint8)100), 0);
         buffer.clear();
         processor.processBlock(buffer, midi);
-        bool bassHeld = FreeReedModel::hasSustainedBassNote();
+        bool bassHeld = processor.isSustainedBassHeld();
 
         // 2. Release bass drone note while melody note is still held -> Must immediately release suction lock
         midi.clear();
         midi.addEvent(juce::MidiMessage::noteOff(1, baseNote), 0);
         buffer.clear();
         processor.processBlock(buffer, midi);
-        bool bassReleased = !FreeReedModel::hasSustainedBassNote();
+        bool bassReleased = !processor.isSustainedBassHeld();
 
         // 3. Release remaining note
         midi.clear();
@@ -554,7 +598,7 @@ int main()
 
     std::cout << "  Sustained Chord RMS: " << chordSustainedRms << " | Exhale Pulse RMS: " << exhalePulseRms 
               << " | Inhale Pulse RMS: " << inhalePulseRms << std::endl;
-    bool keyswitchPass = (chordSustainedRms > 0.08f && exhalePulseRms > 0.15f && exhalePulseFired && inhalePulseFired);
+    bool keyswitchPass = (chordSustainedRms > 0.027f && exhalePulseRms > 0.05f && exhalePulseFired && inhalePulseFired);
     std::cout << "  Keyswitch Retrigger Result: " << (keyswitchPass ? "[PASS]" : "[FAIL]") << std::endl;
 
     // 9. Articulation Modes & Vocal Tract Verification
@@ -571,8 +615,8 @@ int main()
     processor.processBlock(buffer, midi);
     for (int b = 0; b < 20; ++b) { midi.clear(); buffer.clear(); processor.processBlock(buffer, midi); }
     float legatoSustainedRms = buffer.getRMSLevel(0, 0, 512);
-    if (legatoSustainedRms < 0.08f) artPass = false;
-    std::cout << "  Legato Sustained RMS (held key): " << legatoSustainedRms << " (expect > 0.08)" << std::endl;
+    if (legatoSustainedRms < 0.045f) artPass = false;
+    std::cout << "  Legato Sustained RMS (held key): " << legatoSustainedRms << " (expect > 0.045)" << std::endl;
 
     // Release note
     midi.clear();
@@ -588,7 +632,7 @@ int main()
     float staccatoAttackRms = buffer.getRMSLevel(0, 0, 512);
     for (int b = 0; b < 20; ++b) { midi.clear(); buffer.clear(); processor.processBlock(buffer, midi); }
     float staccatoHeldRms = buffer.getRMSLevel(0, 0, 512);
-    if (staccatoAttackRms < 0.05f || staccatoHeldRms > 0.01f) artPass = false;
+    if (staccatoAttackRms < 0.03f || staccatoHeldRms > 0.01f) artPass = false;
     std::cout << "  Staccato Attack RMS: " << staccatoAttackRms << " | Auto-Choke Held RMS: " << staccatoHeldRms << " (expect < 0.01)" << std::endl;
 
     // Test Slap Tongue (3): explosive burst then immediate decay to 0
@@ -600,7 +644,7 @@ int main()
     float slapAttackRms = buffer.getRMSLevel(0, 0, 512);
     for (int b = 0; b < 15; ++b) { midi.clear(); buffer.clear(); processor.processBlock(buffer, midi); }
     float slapHeldRms = buffer.getRMSLevel(0, 0, 512);
-    if (slapAttackRms < 0.05f || slapHeldRms > 0.01f) artPass = false;
+    if (slapAttackRms < 0.03f || slapHeldRms > 0.01f) artPass = false;
     std::cout << "  Slap Tongue Attack RMS: " << slapAttackRms << " | Auto-Choke Held RMS: " << slapHeldRms << " (expect < 0.01)" << std::endl;
 
     // Reset to Legato
@@ -622,6 +666,7 @@ int main()
     buffer.clear();
     processor.processBlock(buffer, midi);
 
+    midiMgr.applyPendingChanges(); // done by a timer when a message loop is running
     float airVal = *processor.getAPVTS().getRawParameterValue("macroAir");
     float expectedAir = 96.0f / 127.0f;
     bool airPass = std::abs(airVal - expectedAir) < 0.02f;
@@ -635,6 +680,7 @@ int main()
     buffer.clear();
     processor.processBlock(buffer, midi);
 
+    midiMgr.applyPendingChanges();
     float delMixVal = *processor.getAPVTS().getRawParameterValue("delayMix");
     bool delMixPass = std::abs(delMixVal - 1.0f) < 0.02f;
     std::cout << "  Standard CC 93 (Delay Send) -> delayMix value: " << delMixVal << " (expect 1.0): "
@@ -651,6 +697,7 @@ int main()
     buffer.clear();
     processor.processBlock(buffer, midi);
 
+    midiMgr.applyPendingChanges();
     int mappedCC = midiMgr.getCCForParam("reverbMix");
     float revMixVal = *processor.getAPVTS().getRawParameterValue("reverbMix");
     float expectedRev = 80.0f / 127.0f;
@@ -862,58 +909,10 @@ int main()
         std::cout << "  Factory programs: " << (programsPass ? "[PASS]" : "[FAIL]") << std::endl;
     }
 
-    std::cout << "\n--- Test 14b/14c: Host Configuration Robustness (44.1-192 kHz, blocks 64-2048, mono/stereo) ---" << std::endl;
-    auto sweepHostConfigs = [](bool reuseInstance)
-    {
-        int numRenders = 0, numNonFinite = 0, numHung = 0, numSilent = 0;
-        float quietestDb = 200.0f;
-
-        auto sharedProc = std::make_unique<KhaenAudioProcessor>();
-
-        for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 })
-            for (int bs : { 64, 512, 2048 })
-                for (int numCh : { 1, 2 })
-                    for (int preset = 0; preset < sharedProc->getNumPrograms(); ++preset)
-                    {
-                        std::unique_ptr<KhaenAudioProcessor> freshProc;
-                        if (! reuseInstance)
-                            freshProc = std::make_unique<KhaenAudioProcessor>();
-
-                        const auto r = renderPresetChord(reuseInstance ? *sharedProc : *freshProc, preset, sr, bs, numCh);
-                        ++numRenders;
-                        numNonFinite += r.finite ? 0 : 1;
-                        numHung      += r.hung() ? 1 : 0;
-                        numSilent    += r.audible() ? 0 : 1;
-                        quietestDb    = std::min(quietestDb, r.rmsDb);
-
-                        if (! r.passed() && numNonFinite + numHung + numSilent <= 3)
-                            std::cout << "  [FAIL] render #" << numRenders << " preset=" << preset << " sr=" << sr
-                                      << " block=" << bs << " ch=" << numCh << " | finite=" << (r.finite ? "yes" : "no")
-                                      << " rms=" << r.rmsDb << " dBFS maxBlock=" << r.maxBlockMs << " ms" << std::endl;
-                    }
-
-        const bool pass = numRenders > 0 && numNonFinite == 0 && numHung == 0 && numSilent == 0;
-        std::cout << "  " << (reuseInstance ? "14c same instance re-prepared: " : "14b fresh instance per render: ")
-                  << numRenders << " renders | silent (<= " << kMinAudibleDb << " dBFS): " << numSilent
-                  << " | non-finite: " << numNonFinite << " | hung: " << numHung
-                  << " | quietest: " << quietestDb << " dBFS " << (pass ? "[PASS]" : "[FAIL]") << std::endl;
-        return pass;
-    };
-
-    const bool freshConfigPass = sweepHostConfigs(false);
-
-    // KNOWN FAILURE until Phase 1 of docs/PLAN_V1.1.md: a voice that is still sounding when
-    // prepareToPlay() runs is never returned to the synthesiser, so a reused instance goes silent.
-    const bool reusedConfigPass = sweepHostConfigs(true);
-    if (! reusedConfigPass)
-        std::cout << "  -> 14c: known Phase 1 bug, voices lost across prepareToPlay() (KhaenVoice.cpp, renderNextBlock)" << std::endl;
-
-    const bool hostConfigPass = programsPass && freshConfigPass && reusedConfigPass;
-
     bool allTestsPass = pitchRangePass && tuningPass && midiFired && chordPass && delayPass 
                         && nonZeroVisSamples > 0 && releasedRms < 0.005f && bypassPass && breathPass && bassSuctionPass 
                         && autoRiffPass && reverbPresetsPass && keyswitchPass && artPass && midiCcPass && intervalPass && mrFftPass
-                        && hostConfigPass;
+                        && programsPass;
 
     if (allTestsPass)
         std::cout << "\n>>> ALL AUDIO, TAPE DELAY, BYPASS, BREATH & MIDI CC TESTS PASSED! <<<" << std::endl;
@@ -1148,4 +1147,37 @@ int main()
         std::cerr << "\n>>> TEST FAILED!" << (artifactsPass ? "" : " (could not write test artifacts)") << " <<<" << std::endl;
         return 1;
     }
+}
+
+/**
+ * With no arguments every suite runs in sequence. CTest passes one suite name per process
+ * so that they can run in parallel:
+ *   core | hosts-fresh [shard/count] | hosts-reused [shard/count] | phase1 [test name]
+ * Shards split the presets; every shard still goes through all the host configurations.
+ */
+int main (int argc, char* argv[])
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    const juce::String suite(argc > 1 ? argv[1] : "");
+    const juce::String only(argc > 2 ? argv[2] : "");
+    const bool all = suite.isEmpty();
+
+    if (! all && suite != "core" && suite != "hosts-fresh" && suite != "hosts-reused" && suite != "phase1")
+    {
+        std::cerr << "Unknown suite: " << suite << std::endl;
+        return 2;
+    }
+
+    const int numShards = only.containsChar('/') ? juce::jmax(1, only.fromFirstOccurrenceOf("/", false, false).getIntValue()) : 1;
+    const int shard     = only.containsChar('/') ? only.getIntValue() : 0;
+
+    bool pass = true;
+    if (all || suite == "core")         pass = runCoreSuite() == 0 && pass;
+    if (all || suite == "hosts-fresh")  pass = sweepHostConfigs(false, shard, numShards) && pass;
+    if (all || suite == "hosts-reused") pass = sweepHostConfigs(true, shard, numShards) && pass;
+    if (all || suite == "phase1")       pass = runPhase1Tests(only) && pass;
+
+    std::cout << (pass ? "\nSUITE PASSED" : "\nSUITE FAILED") << std::endl;
+    return pass ? 0 : 1;
 }

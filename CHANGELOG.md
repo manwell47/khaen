@@ -7,6 +7,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- Notes no longer hang when a keyswitch (C1-B1) arrives while they are being released.
+  CC 123 and CC 120 now always silence the instrument, delay and reverb tails included.
+- Voices are no longer lost each time the host restarts audio; before, the plugin ended up silent.
+- The 17th note now sounds: it takes over the oldest voice after a 4 ms fade-out.
+- Two instances no longer affect each other's breathing.
+- Opening the editor no longer changes the reverb, and reverb presets work with the editor closed.
+- The active preset is saved and restored with the project.
+- No memory allocation or locks in audio and MIDI processing, MIDI Learn included.
+
+### Changed
+
+- The pitch wheel now bends the whole chord by ±2 semitones (new `pitchBendRange` parameter,
+  1 to 48). ±48 semitones applies only to MPE controllers that announce themselves as such.
+- Levels recalibrated: the instrument is quieter than 1.0.1, chords most of all.
+
+### Added
+
+- Output peak limiter with a -0.3 dBFS ceiling.
+
+---
+
 ## [1.0.1] — 2026-11-08
 
 Stability release. Fixes a hard crash on the first played note for users whose CPU does not

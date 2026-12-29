@@ -1046,7 +1046,7 @@ void WaveVisualizer::drawBreathHud (juce::Graphics& g)
     bool isActive = m_proc.isInstrumentActive();
     float breathPhase = m_proc.getBreathPhase();
     bool isInhale = m_proc.isBreathInhale();
-    bool isSustainedSuction = FreeReedModel::hasSustainedBassNote();
+    bool isSustainedSuction = m_proc.isSustainedBassHeld();
     float ksFlash = m_proc.getKeyswitchPulseFlash();
     int lastKs = m_proc.getLastKeyswitchNote();
 

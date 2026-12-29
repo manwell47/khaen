@@ -137,7 +137,13 @@ The visualizer component features 4 high-performance 2D modes:
 - **AUTO-RIFF (`autoInhaleRiff`)**: Automatic traditional Lao Molam trills between held melody notes and drones.
 
 ### 3. Master Controls (Header)
-- **MASTER VOLUME (`masterVolume`, -24.0 to +6.0 dB)**: Master output level with integrated safety limiter.
+- **MASTER VOLUME (`masterVolume`, -24.0 to +6.0 dB)**: Master output level. A peak limiter after it keeps the output at or below -0.3 dBFS.
+
+### 4. MIDI Behaviour
+- **PITCH BEND RANGE (`pitchBendRange`, 1 - 48 semitones, default 2)**: Range of the pitch wheel for standard MIDI controllers. It has no knob in the plugin window yet; change it from the host's parameter list.
+- **MPE**: Turns on when the controller sends the MPE Configuration Message. Per-note bend is then ±48 semitones unless the controller sets another range.
+- **Polyphony**: 16 voices. The next note takes over the oldest one after a 4 ms fade-out.
+- **CC 123 (All Notes Off) and CC 120 (All Sound Off)**: Stop every note and also the delay and reverb tails, in under half a second.
 
 ---
 
@@ -222,10 +228,12 @@ Khaen/
 │   ├── DSP/
 │   │   ├── FreeReedModel.h/cpp      # Hirschberg reed, Hunt-Crossley collision & digital waveguides
 │   │   ├── KhaenVoice.h/cpp         # Polyphonic 16-voice MPE voice handler
-│   │   └── KhaenSynthesiser.h/cpp   # Synthesiser engine, drone lock & voice management
+│   │   ├── KhaenSynthesiser.h/cpp   # MIDI handling, MPE zones & 16-voice allocation
+│   │   └── OutputLimiter.h          # Output peak limiter with gain reduction readout
 │   │
 │   ├── MIDI/
-│   │   └── MidiCCManager.h/cpp      # MIDI CC routing matrix, MIDI Learn & XML mapping state
+│   │   ├── MidiCCManager.h/cpp      # MIDI CC routing matrix, MIDI Learn & XML mapping state
+│   │   └── RealtimeParameterBridge.h # Lock-free parameter changes from the audio thread
 │   │
 │   ├── FX/
 │   │   ├── TapeDelay.h/cpp          # Tape delay with wow/flutter & saturation drive
@@ -244,7 +252,10 @@ Khaen/
 │       └── MidiMappingDialog.h/cpp  # Interactive MIDI CC matrix table & assignment dialog
 │
 └── Tests/
-    └── DspTest.cpp             # 14 Automated DSP, physics, visualizer & MIDI CC unit tests
+    ├── DspTest.cpp             # Tests 1-14: DSP, visualizer, MIDI CC & host configurations
+    ├── Phase1Test.cpp          # Tests 15-23: voices, state, pitch bend, levels & real-time safety
+    ├── RealtimeAudit.h/cpp     # Counts heap operations and locks during a test
+    └── TestSuites.h            # Suite entry points
 ```
 
 ---

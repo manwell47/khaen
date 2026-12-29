@@ -182,6 +182,10 @@ APVTS::ParameterLayout KhaenAudioProcessor::createParameterLayout()
     params.add(std::make_unique<juce::AudioParameterChoice>("reverbPreset", "Reverb Preset", laosPresets, 0));
     params.add(std::make_unique<juce::AudioParameterBool>("reverbBypass",  "Reverb Bypass", false));
 
+    // ── MIDI ──────────────────────────────────────────────────────────────────
+    params.add(std::make_unique<juce::AudioParameterInt>("pitchBendRange", "Pitch Bend Range (st)",
+        1, 48, KhaenSynthesiser::kDefaultPitchBendRange));
+
     return params;
 }
 
@@ -191,59 +195,62 @@ KhaenAudioProcessor::KhaenAudioProcessor()
         .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       m_apvts(*this, nullptr, "KhaenState", createParameterLayout())
 {
-    // Cache raw parameter pointers for lock-free audio-thread access
-    m_pReedStiffness   = m_apvts.getRawParameterValue("reedStiffness");
-    m_pBoreDiameter    = m_apvts.getRawParameterValue("boreDiameter");
-    m_pBlowPressure    = m_apvts.getRawParameterValue("blowPressure");
-    m_pLipDamping      = m_apvts.getRawParameterValue("lipDamping");
-    m_pBoreReflection  = m_apvts.getRawParameterValue("boreReflection");
-    m_pMaterial        = m_apvts.getRawParameterValue("material");
-    m_pBreathSpeed     = m_apvts.getRawParameterValue("breathSpeed");
-    m_pSuctionBite     = m_apvts.getRawParameterValue("suctionBite");
-    m_pAutoInhaleRiff  = m_apvts.getRawParameterValue("autoInhaleRiff");
-    m_pArticulation    = m_apvts.getRawParameterValue("articulation");
-    m_pTongueContact   = m_apvts.getRawParameterValue("tongueContact");
-    m_pVocalTract      = m_apvts.getRawParameterValue("vocalTract");
-    m_pVelocitySens    = m_apvts.getRawParameterValue("velocitySens");
-    m_pMasterVolume    = m_apvts.getRawParameterValue("masterVolume");
+    // Cache parameter readers for lock-free audio-thread access
+    m_parameterBridge.attach(m_apvts);
+    m_pReedStiffness   = m_parameterBridge.makeReader("reedStiffness");
+    m_pBoreDiameter    = m_parameterBridge.makeReader("boreDiameter");
+    m_pBlowPressure    = m_parameterBridge.makeReader("blowPressure");
+    m_pLipDamping      = m_parameterBridge.makeReader("lipDamping");
+    m_pBoreReflection  = m_parameterBridge.makeReader("boreReflection");
+    m_pMaterial        = m_parameterBridge.makeReader("material");
+    m_pBreathSpeed     = m_parameterBridge.makeReader("breathSpeed");
+    m_pSuctionBite     = m_parameterBridge.makeReader("suctionBite");
+    m_pAutoInhaleRiff  = m_parameterBridge.makeReader("autoInhaleRiff");
+    m_pArticulation    = m_parameterBridge.makeReader("articulation");
+    m_pTongueContact   = m_parameterBridge.makeReader("tongueContact");
+    m_pVocalTract      = m_parameterBridge.makeReader("vocalTract");
+    m_pVelocitySens    = m_parameterBridge.makeReader("velocitySens");
+    m_pMasterVolume    = m_parameterBridge.makeReader("masterVolume");
 
-    m_pMacroAir        = m_apvts.getRawParameterValue("macroAir");
-    m_pMacroEmbouchure = m_apvts.getRawParameterValue("macroEmbouchure");
-    m_pMacroResonance  = m_apvts.getRawParameterValue("macroResonance");
+    m_pPitchBendRange  = m_parameterBridge.makeReader("pitchBendRange");
 
-    m_pDelayTime       = m_apvts.getRawParameterValue("delayTime");
-    m_pDelayFeedback   = m_apvts.getRawParameterValue("delayFeedback");
-    m_pDelayMix        = m_apvts.getRawParameterValue("delayMix");
-    m_pDelayPingPong   = m_apvts.getRawParameterValue("delayPingPong");
-    m_pDelayWow        = m_apvts.getRawParameterValue("delayWow");
-    m_pDelayFlutter    = m_apvts.getRawParameterValue("delayFlutter");
-    m_pDelayBypass     = m_apvts.getRawParameterValue("delayBypass");
-    m_pDelaySync       = m_apvts.getRawParameterValue("delaySync");
-    m_pDelayDivision   = m_apvts.getRawParameterValue("delayDivision");
+    m_pMacroAir        = m_parameterBridge.makeReader("macroAir");
+    m_pMacroEmbouchure = m_parameterBridge.makeReader("macroEmbouchure");
+    m_pMacroResonance  = m_parameterBridge.makeReader("macroResonance");
 
-    m_pHarmonShift     = m_apvts.getRawParameterValue("harmonShift");
-    m_pHarmonMix       = m_apvts.getRawParameterValue("harmonMix");
-    m_pHarmonVoices    = m_apvts.getRawParameterValue("harmonVoices");
-    m_pHarmonDetune    = m_apvts.getRawParameterValue("harmonDetune");
-    m_pHarmonBypass    = m_apvts.getRawParameterValue("harmonBypass");
+    m_pDelayTime       = m_parameterBridge.makeReader("delayTime");
+    m_pDelayFeedback   = m_parameterBridge.makeReader("delayFeedback");
+    m_pDelayMix        = m_parameterBridge.makeReader("delayMix");
+    m_pDelayPingPong   = m_parameterBridge.makeReader("delayPingPong");
+    m_pDelayWow        = m_parameterBridge.makeReader("delayWow");
+    m_pDelayFlutter    = m_parameterBridge.makeReader("delayFlutter");
+    m_pDelayBypass     = m_parameterBridge.makeReader("delayBypass");
+    m_pDelaySync       = m_parameterBridge.makeReader("delaySync");
+    m_pDelayDivision   = m_parameterBridge.makeReader("delayDivision");
 
-    m_pCrystalGrain    = m_apvts.getRawParameterValue("crystalGrainMs");
-    m_pCrystalDelay    = m_apvts.getRawParameterValue("crystalDelayMs");
-    m_pCrystalFeedback = m_apvts.getRawParameterValue("crystalFeedback");
-    m_pCrystalMix      = m_apvts.getRawParameterValue("crystalMix");
-    m_pCrystalMode     = m_apvts.getRawParameterValue("crystalMode");
-    m_pCrystalFreeze   = m_apvts.getRawParameterValue("crystalFreeze");
-    m_pCrystalPitch    = m_apvts.getRawParameterValue("crystalPitch");
-    m_pCrystalLoopMs   = m_apvts.getRawParameterValue("crystalLoopMs");
-    m_pCrystalBypass   = m_apvts.getRawParameterValue("crystalBypass");
+    m_pHarmonShift     = m_parameterBridge.makeReader("harmonShift");
+    m_pHarmonMix       = m_parameterBridge.makeReader("harmonMix");
+    m_pHarmonVoices    = m_parameterBridge.makeReader("harmonVoices");
+    m_pHarmonDetune    = m_parameterBridge.makeReader("harmonDetune");
+    m_pHarmonBypass    = m_parameterBridge.makeReader("harmonBypass");
 
-    m_pReverbSize      = m_apvts.getRawParameterValue("reverbSize");
-    m_pReverbDecay     = m_apvts.getRawParameterValue("reverbDecay");
-    m_pReverbDamp      = m_apvts.getRawParameterValue("reverbDamp");
-    m_pReverbWidth     = m_apvts.getRawParameterValue("reverbWidth");
-    m_pReverbMix       = m_apvts.getRawParameterValue("reverbMix");
-    m_pReverbPreset    = m_apvts.getRawParameterValue("reverbPreset");
-    m_pReverbBypass    = m_apvts.getRawParameterValue("reverbBypass");
+    m_pCrystalGrain    = m_parameterBridge.makeReader("crystalGrainMs");
+    m_pCrystalDelay    = m_parameterBridge.makeReader("crystalDelayMs");
+    m_pCrystalFeedback = m_parameterBridge.makeReader("crystalFeedback");
+    m_pCrystalMix      = m_parameterBridge.makeReader("crystalMix");
+    m_pCrystalMode     = m_parameterBridge.makeReader("crystalMode");
+    m_pCrystalFreeze   = m_parameterBridge.makeReader("crystalFreeze");
+    m_pCrystalPitch    = m_parameterBridge.makeReader("crystalPitch");
+    m_pCrystalLoopMs   = m_parameterBridge.makeReader("crystalLoopMs");
+    m_pCrystalBypass   = m_parameterBridge.makeReader("crystalBypass");
+
+    m_pReverbSize      = m_parameterBridge.makeReader("reverbSize");
+    m_pReverbDecay     = m_parameterBridge.makeReader("reverbDecay");
+    m_pReverbDamp      = m_parameterBridge.makeReader("reverbDamp");
+    m_pReverbWidth     = m_parameterBridge.makeReader("reverbWidth");
+    m_pReverbMix       = m_parameterBridge.makeReader("reverbMix");
+    m_pReverbPreset    = m_parameterBridge.makeReader("reverbPreset");
+    m_pReverbBypass    = m_parameterBridge.makeReader("reverbBypass");
 
     // Initialize MIDI CC Manager & load default / standard mappings
     m_midiCCManager.setAPVTS(&m_apvts);
@@ -252,9 +259,41 @@ KhaenAudioProcessor::KhaenAudioProcessor()
 
     // Load Factory Preset 0 (Classic Khaen)
     m_presetManager.loadPreset(0, m_apvts);
+
+    size_t target = 0;
+    for (auto* id : { "reverbSize", "reverbDecay", "reverbDamp", "reverbWidth", "reverbMix" })
+        m_reverbPresetTargets[target++] = m_apvts.getParameter(id);
+    m_apvts.addParameterListener("reverbPreset", this);
 }
 
-KhaenAudioProcessor::~KhaenAudioProcessor() {}
+KhaenAudioProcessor::~KhaenAudioProcessor()
+{
+    m_apvts.removeParameterListener("reverbPreset", this);
+}
+
+//==============================================================================
+void KhaenAudioProcessor::parameterChanged (const juce::String& /*parameterID*/, float newValue)
+{
+    // A project being reopened brings its own reverb values, possibly edited after choosing the preset
+    if (m_restoringState.load())
+        return;
+
+    ReverbEngine::Parameters rp;
+    ReverbEngine::applyLaosPreset(static_cast<int>(newValue), rp);
+    const std::array<float, 5> values { rp.size, rp.decay, rp.damp, rp.width, rp.mix };
+
+    // Host automation arrives on the audio thread, where the host must not be notified
+    const bool onMessageThread = juce::MessageManager::existsAndIsCurrentThread();
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+        auto& param = *m_reverbPresetTargets[i];
+        const float value = param.convertTo0to1(values[i]);
+        if (onMessageThread)
+            m_parameterBridge.setFromMessageThread(param, value);
+        else
+            m_parameterBridge.setFromAudioThread(param, value);
+    }
+}
 
 //==============================================================================
 void KhaenAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
@@ -267,6 +306,11 @@ void KhaenAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     m_harmonizer.prepare(m_sampleRate, samplesPerBlock);
     m_crystallizer.prepare(m_sampleRate, samplesPerBlock);
     m_reverb.prepare(m_sampleRate, samplesPerBlock);
+    m_limiter.prepare(m_sampleRate);
+
+    m_dryBuffer.setSize(2, juce::jmax(1, samplesPerBlock));
+    silenceVoices();
+    resetEffects();
 
     // No added latency — direct physical model output
     setLatencySamples(0);
@@ -279,10 +323,26 @@ juce::AudioProcessorEditor* KhaenAudioProcessor::createEditor()
 
 void KhaenAudioProcessor::releaseResources()
 {
+    silenceVoices();
+    resetEffects();
+    m_limiter.reset();
+}
+
+void KhaenAudioProcessor::silenceVoices()
+{
+    m_synth.reset();
+    m_heldNotes.fill(false);
+    m_activeNoteNumber.store(-1.f, std::memory_order_relaxed);
+}
+
+void KhaenAudioProcessor::resetEffects()
+{
     m_tapeDelay.reset();
     m_harmonizer.reset();
     m_crystallizer.reset();
     m_reverb.reset();
+    m_tailGain     = 1.f;
+    m_tailFadeStep = 0.f;
 }
 
 //==============================================================================
@@ -335,6 +395,7 @@ void KhaenAudioProcessor::syncParameters()
 {
     // ── Synth physics ─────────────────────────────────────────────────────────
     m_synth.setModelParameters(buildPhysicsParams());
+    m_synth.setPitchBendRange(juce::roundToInt(m_pPitchBendRange->load()));
 
     // ── Tape Delay ────────────────────────────────────────────────────────────
     TapeDelay::Parameters dp;
@@ -434,6 +495,125 @@ void KhaenAudioProcessor::tapTempo()
 }
 
 //==============================================================================
+void KhaenAudioProcessor::trackMidi (const juce::MidiBuffer& midi)
+{
+    for (const auto metadata : midi)
+    {
+        m_midiActivity.store(1, std::memory_order_relaxed);
+
+        // SysEx is not used, and copying it into a MidiMessage would allocate
+        if (metadata.numBytes < 1 || metadata.numBytes > 3)
+            continue;
+
+        const auto msg = metadata.getMessage();
+
+        if (msg.isNoteOn())
+        {
+            const int note = msg.getNoteNumber();
+
+            // Breath keyswitches (C1-B1) act on the sounding voices inside the synthesiser
+            if (KhaenSynthesiser::isKeyswitch(note))
+            {
+                m_lastKeyswitchNote.store(note, std::memory_order_relaxed);
+                m_lastKeyswitchVel.store(msg.getFloatVelocity(), std::memory_order_relaxed);
+                m_keyswitchPulseFlash.store(1.0f, std::memory_order_relaxed);
+                continue;
+            }
+
+            m_heldNotes[static_cast<size_t>(note)] = true;
+            m_activeNoteNumber.store(static_cast<float>(note), std::memory_order_relaxed);
+        }
+        else if (msg.isNoteOff())
+        {
+            m_heldNotes[static_cast<size_t>(msg.getNoteNumber())] = false;
+        }
+        else if (msg.isAllNotesOff())
+        {
+            m_heldNotes.fill(false);
+            startTailFade(250.f);
+        }
+        else if (msg.isAllSoundOff())
+        {
+            m_heldNotes.fill(false);
+            startTailFade(20.f);
+        }
+        else if (msg.isController())
+        {
+            m_midiCCManager.handleMidiCC(msg.getChannel(), msg.getControllerNumber(), static_cast<float>(msg.getControllerValue()));
+        }
+    }
+
+    // A bass drone (suction) needs a key in the octave of the lowest held note plus
+    // another key at least one octave above the start of that octave
+    int lowest = -1, highest = -1;
+    for (int n = 0; n < 128; ++n)
+    {
+        if (m_heldNotes[static_cast<size_t>(n)])
+        {
+            if (lowest < 0)
+                lowest = n;
+            highest = n;
+        }
+    }
+
+    const bool drone = lowest >= 0 && highest >= (lowest / 12) * 12 + 12;
+    m_synth.getBreathState().sustainedBass.store(drone, std::memory_order_relaxed);
+}
+
+//==============================================================================
+void KhaenAudioProcessor::startTailFade (float milliseconds) noexcept
+{
+    const float step = 1.f / juce::jmax(1.f, 0.001f * milliseconds * static_cast<float>(m_sampleRate));
+    m_tailFadeStep = juce::jmax(m_tailFadeStep, step);
+}
+
+void KhaenAudioProcessor::processEffects (juce::AudioBuffer<float>& buffer)
+{
+    auto runChain = [this](juce::AudioBuffer<float>& b)
+    {
+        m_tapeDelay.process(b);
+        m_harmonizer.process(b);
+        m_crystallizer.process(b);
+        m_reverb.process(b);
+    };
+
+    const int numChannels = juce::jmin(buffer.getNumChannels(), m_dryBuffer.getNumChannels());
+    const int numSamples  = buffer.getNumSamples();
+    int pos = 0;
+
+    // Fading: only the wet signal goes down, so notes that start meanwhile keep their level
+    while (m_tailFadeStep > 0.f && pos < numSamples)
+    {
+        const int n = juce::jmin(numSamples - pos, m_dryBuffer.getNumSamples());
+        juce::AudioBuffer<float> part(buffer.getArrayOfWritePointers(), numChannels, pos, n);
+        for (int ch = 0; ch < numChannels; ++ch)
+            m_dryBuffer.copyFrom(ch, 0, part, ch, 0, n);
+
+        runChain(part);
+
+        for (int i = 0; i < n; ++i)
+        {
+            m_tailGain = juce::jmax(0.f, m_tailGain - m_tailFadeStep);
+            for (int ch = 0; ch < numChannels; ++ch)
+            {
+                const float dry = m_dryBuffer.getSample(ch, i);
+                part.setSample(ch, i, dry + m_tailGain * (part.getSample(ch, i) - dry));
+            }
+        }
+
+        pos += n;
+        if (m_tailGain <= 0.f)
+            resetEffects();
+    }
+
+    if (pos < numSamples)
+    {
+        juce::AudioBuffer<float> rest(buffer.getArrayOfWritePointers(), buffer.getNumChannels(), pos, numSamples - pos);
+        runChain(rest);
+    }
+}
+
+//==============================================================================
 void KhaenAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     juce::ScopedNoDenormals noDenormals;
@@ -450,128 +630,7 @@ void KhaenAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     }
     m_currentBpm.store(static_cast<float>(hostBpm), std::memory_order_relaxed);
 
-    // ── MIDI Activity Flag & Filtered Buffer ──────────────────────────────────
-    if (!midiMessages.isEmpty())
-        m_midiActivity.store(1, std::memory_order_relaxed);
-
-    juce::MidiBuffer synthMidi;
-
-    // Track active note, breath keyswitches & sustained bass notes from MIDI messages
-    for (const auto metadata : midiMessages)
-    {
-        auto msg = metadata.getMessage();
-        int sampleOffset = metadata.samplePosition;
-
-        if (msg.isNoteOn() && msg.getVelocity() > 0)
-        {
-            int note = msg.getNoteNumber();
-            float vel = msg.getFloatVelocity();
-
-            // Breath Keyswitch detection (octave C1–B1, MIDI notes 24 to 35)
-            if (note >= 24 && note <= 35)
-            {
-                // C1 (24), E1 (28), G1 (31), B1 (35) -> EXHALE (BLOW)
-                // D1 (26), F1 (29), A1 (33) -> INHALE (DRAW / SUCTION)
-                bool isExhale = (note == 24 || note == 28 || note == 31 || (note % 2 == 0 && note != 26));
-                auto dir = isExhale ? FreeReedModel::BreathDirection::Exhale
-                                    : FreeReedModel::BreathDirection::Inhale;
-
-                m_synth.retriggerAllVoices(vel, dir);
-
-                m_lastKeyswitchNote.store(note, std::memory_order_relaxed);
-                m_lastKeyswitchVel.store(vel, std::memory_order_relaxed);
-                m_keyswitchPulseFlash.store(1.0f, std::memory_order_relaxed);
-                m_midiActivity.store(1, std::memory_order_relaxed);
-                // Do not forward keyswitches to standard pitch allocation synthMidi
-                continue;
-            }
-
-            if (note >= 0 && note < 128)
-                m_heldNotes[note] = true;
-
-            m_activeNoteNumber.store(static_cast<float>(note), std::memory_order_relaxed);
-            m_midiActivity.store(1, std::memory_order_relaxed);
-            synthMidi.addEvent(msg, sampleOffset);
-        }
-        else if (msg.isNoteOff() || (msg.isNoteOn() && msg.getVelocity() == 0))
-        {
-            int note = msg.getNoteNumber();
-            if (note >= 24 && note <= 35)
-            {
-                // Keyswitch note off (ignore without voice stopping)
-                continue;
-            }
-
-            if (note >= 0 && note < 128)
-                m_heldNotes[note] = false;
-
-            m_midiActivity.store(1, std::memory_order_relaxed);
-            synthMidi.addEvent(msg, sampleOffset);
-        }
-        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
-        {
-            m_heldNotes.fill(false);
-            m_heldBassNoteCount = 0;
-            m_midiActivity.store(1, std::memory_order_relaxed);
-            synthMidi.addEvent(msg, sampleOffset);
-        }
-        else if (msg.isController())
-        {
-            m_midiCCManager.handleMidiCC(msg.getChannel(), msg.getControllerNumber(), static_cast<float>(msg.getControllerValue()));
-            m_midiActivity.store(1, std::memory_order_relaxed);
-            synthMidi.addEvent(msg, sampleOffset);
-        }
-        else
-        {
-            m_midiActivity.store(1, std::memory_order_relaxed);
-            synthMidi.addEvent(msg, sampleOffset);
-        }
-    }
-
-    // Dynamic 2-Octave Keyboard Window & Bass Drone Evaluation:
-    int lowestHeldNote = -1;
-    int highestHeldNote = -1;
-    int totalHeldNotes = 0;
-
-    for (int n = 0; n < 128; ++n)
-    {
-        if (m_heldNotes[n])
-        {
-            if (lowestHeldNote < 0) lowestHeldNote = n;
-            highestHeldNote = n;
-            totalHeldNotes++;
-        }
-    }
-
-    if (totalHeldNotes > 0)
-    {
-        // Dynamically align 2-octave keyboard frame [baseOct .. baseOct + 23] to lowest held note
-        int baseOct = (lowestHeldNote / 12) * 12;
-        FreeReedModel::setBaseOctaveNote(baseOct);
-
-        // In the 2-octave keyboard frame [baseOct .. baseOct + 23]:
-        // Lower 12 semitones [baseOct .. baseOct + 11] = Bass Drone range
-        // Upper 12 semitones [baseOct + 12 .. baseOct + 23] = Melody range
-        // A continuous suction drone occurs when holding a bass key WHILE playing melody keys (totalHeldNotes >= 2)
-        bool hasBassKey   = (lowestHeldNote < baseOct + 12);
-        bool hasMelodyKey = (highestHeldNote >= baseOct + 12);
-
-        if (totalHeldNotes >= 2 && hasBassKey && hasMelodyKey)
-        {
-            m_heldBassNoteCount = 1;
-            FreeReedModel::setSustainedBassNote(true);
-        }
-        else
-        {
-            m_heldBassNoteCount = 0;
-            FreeReedModel::setSustainedBassNote(false);
-        }
-    }
-    else
-    {
-        m_heldBassNoteCount = 0;
-        FreeReedModel::setSustainedBassNote(false);
-    }
+    trackMidi(midiMessages);
 
     // Decay visualizer keyswitch pulse flash & tap flash
     float currentFlash = m_keyswitchPulseFlash.load(std::memory_order_relaxed);
@@ -590,30 +649,23 @@ void KhaenAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         m_tapFlash.store(std::max(0.0f, tapFlash - decay), std::memory_order_relaxed);
     }
 
-    if (!midiMessages.isEmpty())
-        m_midiActivity.store(1, std::memory_order_relaxed);
-
     // Sync all parameters (cheap atomic reads)
     syncParameters();
+
+    // 1. Synthesiser. Empty blocks go through it too: they may carry note-offs.
+    m_synth.renderNextBlock(buffer, midiMessages);
 
     if (buffer.getNumChannels() == 0 || buffer.getNumSamples() == 0)
         return;
 
-    buffer.clear();
-
-    // 1. Synthesiser (MPE + Physical Model) with keyswitch-filtered MIDI
-    m_synth.renderNextBlock(buffer, synthMidi, 0, buffer.getNumSamples());
-
     // 2. FX Chain: Delay → Harmonizer → Crystallizer → Reverb
-    m_tapeDelay.process(buffer);
-    m_harmonizer.process(buffer);
-    m_crystallizer.process(buffer);
-    m_reverb.process(buffer);
+    processEffects(buffer);
 
-    // 3. Master Volume Gain
+    // 3. Master volume, then the safety limiter
     float masterDb = m_pMasterVolume ? m_pMasterVolume->load() : 0.0f;
     float masterGain = juce::Decibels::decibelsToGain(masterDb);
     buffer.applyGain(masterGain);
+    m_limiter.process(buffer);
 
     // 4. Update visualizer ring buffer & RMS
     const float* chanL = buffer.getReadPointer(0);
@@ -685,9 +737,14 @@ const juce::String KhaenAudioProcessor::getProgramName (int index)
 //==============================================================================
 void KhaenAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
+    // Some hosts save from another thread; the timer has then applied all but the last few milliseconds
+    if (juce::MessageManager::existsAndIsCurrentThread())
+        m_midiCCManager.applyPendingChanges();
+
     auto state = m_apvts.copyState();
-    // Store current preset index
-    state.setProperty("currentPreset", m_presetManager.getCurrentPresetIndex(), nullptr);
+    const int preset = m_presetManager.getCurrentPresetIndex();
+    state.setProperty("currentPreset", preset, nullptr);
+    state.setProperty("currentPresetName", m_presetManager.getPreset(preset).name, nullptr);
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     if (xml != nullptr)
     {
@@ -703,7 +760,14 @@ void KhaenAudioProcessor::setStateInformation (const void* data, int sizeInBytes
     {
         m_midiCCManager.loadFromXml(*xmlState);
         auto newState = juce::ValueTree::fromXml(*xmlState);
+
+        m_restoringState = true;
+        m_parameterBridge.discardPending();
         m_apvts.replaceState(newState);
+        m_restoringState = false;
+
+        m_presetManager.restoreActivePreset(newState.getProperty("currentPresetName").toString(),
+                                            newState.getProperty("currentPreset", -1));
     }
 }
 

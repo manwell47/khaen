@@ -42,6 +42,7 @@ public:
     ~GranularCrystallizer() = default;
 
     void prepare (double sampleRate, int blockSize);
+    /** Empties every buffer in constant time, so it is safe on the audio thread */
     void reset();
     void setParameters (const Parameters& p);
     void triggerFreeze (bool on);   // external freeze trigger
@@ -56,6 +57,7 @@ private:
     std::vector<float> m_capBufL, m_capBufR;
     int   m_capWritePos  = 0;
     int   m_capBufSize   = 0;
+    int   m_capFilled    = 0;   // samples captured since reset(); anything older reads as silence
 
     // Frozen loop buffer
     std::vector<float> m_frozenL, m_frozenR;
@@ -67,6 +69,7 @@ private:
     std::vector<float> m_delBufL, m_delBufR;
     int   m_delWritePos  = 0;
     int   m_delBufSize   = 0;
+    int   m_delFilled    = 0;   // same for the delay buffer
 
     // Internal state per mode
     float m_grainPhase       = 0.f;
@@ -83,6 +86,9 @@ private:
     void processModeReverseEcho     (float* L, float* R, int n);
     void processModePitchFeedback   (float* L, float* R, int n);
     void processModeGlitchedFreeze  (float* L, float* R, int n);
+
+    void advanceCapture() noexcept;
+    void advanceDelay() noexcept;
 
     float pitchShift (const std::vector<float>& buf, int bufSize,
                       int readBase, float pitchRatio, float phase) const;

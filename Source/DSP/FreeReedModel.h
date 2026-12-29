@@ -1,6 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <algorithm>
 
@@ -53,8 +54,27 @@ public:
         float velocitySens    = 0.80f;   // [0..1] dynamic velocity sensitivity curve
     };
 
+    /**
+     * Breathing state shared by the voices of one instrument instance, so that a chord breathes
+     * as one. The synthesiser owns it: it must never be static, or instances would affect each
+     * other. Atomic because the editor reads it for its breath display.
+     */
+    struct BreathState
+    {
+        std::atomic<float> phase         { 0.f };    // 0 = exhale, pi = inhale
+        std::atomic<bool>  sustainedBass { false };  // a bass drone locks the breath to inhale
+
+        bool isInhale() const noexcept
+        {
+            constexpr float pi = juce::MathConstants<float>::pi;
+            const float p = phase.load(std::memory_order_relaxed);
+            return p >= pi * 0.5f && p <= pi * 1.5f;
+        }
+    };
+
     //==========================================================================
-    FreeReedModel();
+    /** The breath state must outlive the model. */
+    explicit FreeReedModel (BreathState& breath);
     ~FreeReedModel() = default;
 
     void prepare (double sampleRate, int blockSize);
@@ -77,20 +97,21 @@ public:
 
     /** True once the model is actively producing sound */
     bool isActive() const noexcept { return m_active; }
+
+    /** True until the note enters its release (or a staccato note chokes itself) */
+    bool isSustaining() const noexcept { return m_active && !m_releasing; }
+
+    /** Envelope position [0..1] */
+    float getAmplitude() const noexcept { return m_amplitude; }
+
     bool isInhale() const noexcept { return m_inhaleBlend >= 0.5f; }
     float getInhaleBlend() const noexcept { return m_inhaleBlend; }
 
     void noteOn (float midiNote = 60.f, float velocity = 0.8f);
     void noteOff (float releaseTime = 0.10f);
-    void retriggerBreathPulse (float velocity, BreathDirection dir);
 
-    // Global shared respiratory state for polyphonic coherence & HUD reporting
-    static float getGlobalBreathPhase() noexcept { return s_globalBreathPhase; }
-    static bool isGlobalInhale() noexcept { return s_globalBreathPhase >= juce::MathConstants<float>::pi * 0.5f && s_globalBreathPhase <= juce::MathConstants<float>::pi * 1.5f; }
-    static void setSustainedBassNote (bool hasBass) noexcept { s_hasSustainedBassNote = hasBass; }
-    static bool hasSustainedBassNote() noexcept { return s_hasSustainedBassNote; }
-    static void setBaseOctaveNote (int baseOct) noexcept { s_baseOctaveNote = baseOct; }
-    static int  getBaseOctaveNote() noexcept { return s_baseOctaveNote; }
+    /** Breath accent on a sustaining note. Does nothing on an idle or releasing one. */
+    void retriggerBreathPulse (float velocity, BreathDirection dir);
 
 private:
     //==========================================================================
@@ -188,12 +209,7 @@ private:
     BandpassFilter m_chiffFilter;       // Suction chiff air friction (2.5 - 6.5 kHz)
     DCBlocker      m_dcBlocker;
 
-    // Global shared respiratory state
-    static inline float s_globalBreathPhase = 0.f;
-    static inline bool  s_riffAlternate = false;
-    static inline bool  s_hasSustainedBassNote = false;
-    static inline int   s_baseOctaveNote = 48; // Base MIDI note of active 2-octave playing window
-    static inline uint32_t s_lastTriggerTime = 0;
+    BreathState& m_breath;
 
     // Continuous Respiratory Breath Engine state
     float m_respiratoryPhase = 0.f;

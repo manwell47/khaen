@@ -73,6 +73,7 @@ target_sources(Khaen PRIVATE
     # MIDI & Hardware Mapping
     Source/MIDI/MidiCCManager.cpp
     Source/MIDI/MidiCCManager.h
+    Source/MIDI/RealtimeParameterBridge.h
 
     # DSP Engine
     Source/DSP/FreeReedModel.cpp
@@ -81,6 +82,7 @@ target_sources(Khaen PRIVATE
     Source/DSP/KhaenVoice.h
     Source/DSP/KhaenSynthesiser.cpp
     Source/DSP/KhaenSynthesiser.h
+    Source/DSP/OutputLimiter.h
 
     # FX Chain
     Source/FX/TapeDelay.cpp
@@ -188,6 +190,8 @@ juce_add_console_app(KhaenDspTest
 juce_generate_juce_header(KhaenDspTest)
 target_sources(KhaenDspTest PRIVATE
     Tests/DspTest.cpp
+    Tests/Phase1Test.cpp
+    Tests/RealtimeAudit.cpp
 )
 if(MSVC)
     target_compile_options(KhaenDspTest PRIVATE /FS)
@@ -218,8 +222,21 @@ target_link_libraries(KhaenDspTest PRIVATE
 )
 
 enable_testing()
-add_test(NAME KhaenDspTest COMMAND KhaenDspTest)
-set_tests_properties(KhaenDspTest PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+# Independent suites, one process each, so that CTest can run them in parallel.
+# None of them measures CPU time; a benchmark must be added with RUN_SERIAL TRUE.
+add_test(NAME Khaen.core         COMMAND KhaenDspTest core)
+set(KHAEN_TESTS Khaen.core)
+foreach(suite hosts-fresh hosts-reused)
+    foreach(shard RANGE 4)
+        add_test(NAME Khaen.${suite}.${shard} COMMAND KhaenDspTest ${suite} ${shard}/5)
+        list(APPEND KHAEN_TESTS Khaen.${suite}.${shard})
+    endforeach()
+endforeach()
+foreach(name hanging stealing isolation editor presets pitchbend expression gain realtime)
+    add_test(NAME Khaen.phase1.${name} COMMAND KhaenDspTest phase1 ${name})
+    list(APPEND KHAEN_TESTS Khaen.phase1.${name})
+endforeach()
+set_tests_properties(${KHAEN_TESTS} PROPERTIES TIMEOUT 300)
 
 # ─── Build summary ────────────────────────────────────────────────────────────
 message(STATUS "")

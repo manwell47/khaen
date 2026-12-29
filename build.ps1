@@ -97,8 +97,9 @@ try {
 
     if ($Test) {
         Write-Host ""
-        Write-Host "[TEST] Running the test suite..." -ForegroundColor Cyan
-        & ctest --test-dir $buildDir -C $buildType --output-on-failure
+        $testJobs = [Math]::Max(1, [Math]::Min(8, [Environment]::ProcessorCount - 2))
+        Write-Host "[TEST] Running the test suite ($testJobs jobs)..." -ForegroundColor Cyan
+        & ctest --test-dir $buildDir -C $buildType --output-on-failure --parallel $testJobs
         if ($LASTEXITCODE -ne 0) { Stop-Build "Tests failed!" }
         Write-Host "[OK] All tests passed." -ForegroundColor Green
     }
