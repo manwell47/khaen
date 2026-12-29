@@ -32,13 +32,28 @@
 > - Pendiente para la Fase 4: escucha crítica y prueba en un DAW real. En esta fase solo hay verificación automática.
 
 ## Fase 2: DSP, Controles Muertos y Rendimiento (P1)
-- [ ] Optimizar `FreeReedModel.cpp:548`: bajar CPU de 16 voces @ 48 kHz de 74 % a < 15 % (y < 35 % @ 96 kHz)
-- [ ] Eliminar código muerto de colisión Hunt-Crossley; sustituir carácter de sobre-soplo por saturación aerodinámica asimétrica ligera pre-formantes
-- [ ] Retirar `Auto-Riff` del APVTS y de la UI; cablear y verificar por test `Breath Speed`, `Lip Damping`, `Bore Reflection` y `HF Damping`
-- [ ] Fix Crystallizer `Reverse Echo` (500 Hz entrada -> 500 Hz salida, doble cabezal solapado con ventana Hann)
-- [ ] Fix Crystallizer `Pitch Feedback` (realimentación real limitada `< 0.95`)
-- [ ] Fix `Tap Tempo` y `Sync` (no sobrescribir BPM manual en el siguiente bloque; respetar tiempos de delay en presets)
-- [ ] Reescribir lógica de `Dron` con modo `Off / Auto / Wax (Latch)`: en `Auto`, disparar solo con `abs(noteA - noteB)` en `{5, 7, 12}` semitonos mantenidos `>= 150 ms`; en `Wax`, fijar notas retenidas como bordón continuo
+- [x] Optimizar `FreeReedModel.cpp:548`: bajar CPU de 16 voces @ 48 kHz de 74 % a < 15 % (y < 35 % @ 96 kHz)
+- [x] Eliminar código muerto de colisión Hunt-Crossley; sustituir carácter de sobre-soplo por saturación aerodinámica asimétrica ligera pre-formantes
+- [x] Retirar `Auto-Riff` del APVTS y de la UI; cablear y verificar por test `Breath Speed`, `Lip Damping`, `Bore Reflection` y `HF Damping`
+- [x] Fix Crystallizer `Reverse Echo` (500 Hz entrada -> 500 Hz salida, doble cabezal solapado con ventana Hann)
+- [x] Fix Crystallizer `Pitch Feedback` (realimentación real limitada `< 0.95`)
+- [x] Fix `Tap Tempo` y `Sync` (no sobrescribir BPM manual en el siguiente bloque; respetar tiempos de delay en presets)
+- [x] Reescribir lógica de `Dron` con modo `Off / Auto / Wax (Latch)`: en `Auto`, disparar solo con `abs(noteA - noteB)` en `{5, 7, 12}` semitonos mantenidos `>= 150 ms`; en `Wax`, fijar notas retenidas como bordón continuo
+- [x] Ajustes de cierre de la Fase 1: curva de velocity (0.12–1.0) y CC 123 (las colas de FX decaen solas) frente a CC 120 (corta voces y colas)
+
+> **Estado al cerrar la Fase 2:** toda la suite en verde. Los tests nuevos son los 24 y 26–31 (`Tests/Phase2Test.cpp`); el Test 15 se ajustó a la nueva regla de CC 123.
+>
+> CPU con 16 voces, en % de un núcleo (`KhaenDspTest benchmark`, ejecutado solo):
+>
+> | Medida | Antes 48 kHz | Después 48 kHz | Antes 96 kHz | Después 96 kHz |
+> |---|---|---|---|---|
+> | Solo el motor | 77.85 | 3.36 | 154.93 | 6.71 |
+> | Plugin, Classic Khaen | 79.54 | 4.00 | 156.82 | 7.98 |
+> | Plugin, Breath of Laos | 79.97 | 4.73 | 155.66 | 9.35 |
+>
+> - El Test 26f recorre todos los parámetros. Encontró otros dos sin efecto audible, también corregidos: la macro `Resonance` y el `Ping-Pong` del delay.
+> - Pendiente para la Fase 3: `Lip Damping`, `Bore Reflection` y `HF Damping` funcionan, pero no tienen mando en la ventana (solo lista de parámetros del DAW y mapa MIDI).
+> - Pendiente para la Fase 4: escucha crítica. El timbre cambia: los agudos a velocity baja son más oscuros y hay un vaivén de respiración de unos 2 dB.
 
 ## Fase 3: Rediseño Estético y UI Vectorial (P2)
 - [ ] Crear `KhaenTheme.h` y `KhaenLookAndFeel` 100 % vectorial + fuentes incrustadas en `BinaryData`

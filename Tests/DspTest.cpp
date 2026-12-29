@@ -451,17 +451,14 @@ static int runCoreSuite()
                        && getMusicalIntervalName(0.0f).contains("Unison"));
     std::cout << "  Harmonizer Interval Formats (+4st, +7st, +12st, +24st): " << (intervalsPass ? "EXACT [PASS]" : "ERROR [FAIL]") << std::endl;
 
-    // 7. Continuous Respiratory Engine & Auto-Riff Articulation Verification
-    std::cout << "\n--- Continuous Respiratory Engine & Auto-Riff Articulation Verification ---" << std::endl;
+    // 8. Breathing and re-articulation
+    std::cout << "\n--- Breathing and Re-articulation Verification ---" << std::endl;
     auto* breathSpeedParam = processor.getAPVTS().getParameter("breathSpeed");
     auto* suctionBiteParam = processor.getAPVTS().getParameter("suctionBite");
-    auto* autoRiffParam    = processor.getAPVTS().getParameter("autoInhaleRiff");
 
     if (breathSpeedParam) breathSpeedParam->setValueNotifyingHost(0.40f); // 1.2 Hz
     if (suctionBiteParam) suctionBiteParam->setValueNotifyingHost(0.65f); // 0.65 suction bite
 
-    // 8. Continuous Respiratory Engine & Auto-Riff Articulation Verification
-    std::cout << "\n--- Continuous Respiratory Engine & Auto-Riff Articulation Verification ---" << std::endl;
     midi.clear();
     midi.addEvent(juce::MidiMessage::noteOn(1, 60, (juce::uint8)100), 0);
     buffer.clear();
@@ -485,8 +482,8 @@ static int runCoreSuite()
     bool breathPass = (maxBreathRms > 0.045f);
     std::cout << "  Continuous Respiratory Peak RMS: " << maxBreathRms << std::endl;
 
-    // 2-Octave Keyboard Block Bass Note Inhale / Suction Lock Test across multiple transpositions
-    std::cout << "\n--- Dynamic 2-Octave Keyboard Transposition Tests ---" << std::endl;
+    // The automatic drone locks the breath to suction, in every octave (Test 30 covers its rules)
+    std::cout << "\n--- Automatic Drone in Every Octave ---" << std::endl;
     bool bassSuctionPass = true;
 
     // 0. Solo note test: Verify pure EXHALE (BLOW) on solo melody notes
@@ -506,12 +503,13 @@ static int runCoreSuite()
     int testBaseNotes[] = { 36, 48, 60, 72 }; // C2, C3, C4, C5
     for (int baseNote : testBaseNotes)
     {
-        // 1. Play Leftmost / Lower Octave key (e.g. baseNote) + Upper Octave key (baseNote + 14) -> Must lock into Inhale Suction Drone
+        // 1. An octave held for more than 150 ms must lock into the suction drone
         midi.clear();
         midi.addEvent(juce::MidiMessage::noteOn(1, baseNote, (juce::uint8)100), 0);
-        midi.addEvent(juce::MidiMessage::noteOn(1, baseNote + 14, (juce::uint8)100), 0);
+        midi.addEvent(juce::MidiMessage::noteOn(1, baseNote + 12, (juce::uint8)100), 0);
         buffer.clear();
         processor.processBlock(buffer, midi);
+        for (int b = 0; b < 15; ++b) { midi.clear(); buffer.clear(); processor.processBlock(buffer, midi); }
         bool bassHeld = processor.isSustainedBassHeld();
 
         // 2. Release bass drone note while melody note is still held -> Must immediately release suction lock
@@ -523,7 +521,7 @@ static int runCoreSuite()
 
         // 3. Release remaining note
         midi.clear();
-        midi.addEvent(juce::MidiMessage::noteOff(1, baseNote + 14), 0);
+        midi.addEvent(juce::MidiMessage::noteOff(1, baseNote + 12), 0);
         buffer.clear();
         processor.processBlock(buffer, midi);
         for (int b = 0; b < 10; ++b) { midi.clear(); buffer.clear(); processor.processBlock(buffer, midi); }
@@ -536,7 +534,7 @@ static int runCoreSuite()
         if (!thisPass) bassSuctionPass = false;
     }
 
-    // Rapid Auto-Riff Articulation Strike Test
+    // Two quick strikes in a row
     midi.clear();
     midi.addEvent(juce::MidiMessage::noteOn(1, 72, (juce::uint8)100), 0);
     buffer.clear();
@@ -557,8 +555,8 @@ static int runCoreSuite()
     buffer.clear();
     processor.processBlock(buffer, midi);
     for (int b = 0; b < 15; ++b) { midi.clear(); buffer.clear(); processor.processBlock(buffer, midi); }
-    std::cout << "  Auto-Riff Strike 1 RMS: " << strike1Rms << " | Strike 2 RMS: " << strike2Rms << std::endl;
-    bool autoRiffPass = (strike1Rms > 0.04f && strike2Rms > 0.04f);
+    std::cout << "  Strike 1 RMS: " << strike1Rms << " | Strike 2 RMS: " << strike2Rms << std::endl;
+    bool strikesPass = (strike1Rms > 0.04f && strike2Rms > 0.04f);
 
     // Video 0:09-0:27 Keyswitch Retriggering Verification
     std::cout << "\n--- Video 0:09-0:27 Keyswitch Retriggering Verification ---" << std::endl;
@@ -911,7 +909,7 @@ static int runCoreSuite()
 
     bool allTestsPass = pitchRangePass && tuningPass && midiFired && chordPass && delayPass 
                         && nonZeroVisSamples > 0 && releasedRms < 0.005f && bypassPass && breathPass && bassSuctionPass 
-                        && autoRiffPass && reverbPresetsPass && keyswitchPass && artPass && midiCcPass && intervalPass && mrFftPass
+                        && strikesPass && reverbPresetsPass && keyswitchPass && artPass && midiCcPass && intervalPass && mrFftPass
                         && programsPass;
 
     if (allTestsPass)
@@ -1152,7 +1150,8 @@ static int runCoreSuite()
 /**
  * With no arguments every suite runs in sequence. CTest passes one suite name per process
  * so that they can run in parallel:
- *   core | hosts-fresh [shard/count] | hosts-reused [shard/count] | phase1 [test name]
+ *   core | hosts-fresh [shard/count] | hosts-reused [shard/count] | phase1 [test name] |
+ *   phase2 [test name] | benchmark
  * Shards split the presets; every shard still goes through all the host configurations.
  */
 int main (int argc, char* argv[])
@@ -1163,7 +1162,7 @@ int main (int argc, char* argv[])
     const juce::String only(argc > 2 ? argv[2] : "");
     const bool all = suite.isEmpty();
 
-    if (! all && suite != "core" && suite != "hosts-fresh" && suite != "hosts-reused" && suite != "phase1")
+    if (! all && suite != "core" && suite != "hosts-fresh" && suite != "hosts-reused" && suite != "phase1" && suite != "phase2" && suite != "benchmark")
     {
         std::cerr << "Unknown suite: " << suite << std::endl;
         return 2;
@@ -1177,6 +1176,9 @@ int main (int argc, char* argv[])
     if (all || suite == "hosts-fresh")  pass = sweepHostConfigs(false, shard, numShards) && pass;
     if (all || suite == "hosts-reused") pass = sweepHostConfigs(true, shard, numShards) && pass;
     if (all || suite == "phase1")       pass = runPhase1Tests(only) && pass;
+
+    if (all || suite == "phase2")       pass = runPhase2Tests(only) && pass;
+    if (all || suite == "benchmark")    pass = runCpuBenchmark() && pass;
 
     std::cout << (pass ? "\nSUITE PASSED" : "\nSUITE FAILED") << std::endl;
     return pass ? 0 : 1;

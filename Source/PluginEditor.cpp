@@ -160,7 +160,8 @@ void KhaenEditor::buildPhysicsPanel()
     addAndMakeVisible(m_matCombo);
     addAndMakeVisible(m_artLabel);
     addAndMakeVisible(m_artCombo);
-    addAndMakeVisible(m_autoRiffBtn);
+    addAndMakeVisible(m_droneLabel);
+    addAndMakeVisible(m_droneCombo);
 
     m_knobStiffness.knob.setRange(0.0, 1.0, 0.01);
     m_knobBore.knob.setRange(8.0, 30.0, 0.1);
@@ -200,8 +201,20 @@ void KhaenEditor::buildPhysicsPanel()
     m_artCombo.setColour(juce::ComboBox::arrowColourId,       kCopper);
     m_artCombo.setColour(juce::ComboBox::outlineColourId,     kCopperDim.withAlpha(0.5f));
 
-    m_autoRiffBtn.setColour(juce::ToggleButton::textColourId, kTextDim);
-    m_autoRiffBtn.setColour(juce::ToggleButton::tickColourId,   kCopper);
+    // Drone selector (Off / Auto / Wax)
+    m_droneLabel.setText("DRONE", juce::dontSendNotification);
+    m_droneLabel.setFont(juce::Font(10.0f, juce::Font::bold));
+    m_droneLabel.setColour(juce::Label::textColourId, kTextDim);
+    m_droneLabel.setJustificationType(juce::Justification::centred);
+
+    juce::StringArray drones { "Off", "Auto", "Wax" };
+    for (int i = 0; i < drones.size(); ++i)
+        m_droneCombo.addItem(drones[i], i + 1);
+
+    m_droneCombo.setColour(juce::ComboBox::backgroundColourId,  kPanel);
+    m_droneCombo.setColour(juce::ComboBox::textColourId,        kTextPrim);
+    m_droneCombo.setColour(juce::ComboBox::arrowColourId,       kCopper);
+    m_droneCombo.setColour(juce::ComboBox::outlineColourId,     kCopperDim.withAlpha(0.5f));
 
     m_attStiffness    = std::make_unique<SliderAtt>(apvts, "reedStiffness",  m_knobStiffness.knob);
     m_attBore         = std::make_unique<SliderAtt>(apvts, "boreDiameter",   m_knobBore.knob);
@@ -212,7 +225,7 @@ void KhaenEditor::buildPhysicsPanel()
     m_attVelSens      = std::make_unique<SliderAtt>(apvts, "velocitySens",   m_knobVelSens.knob);
     m_attMaterial     = std::make_unique<ComboAtt> (apvts, "material",       m_matCombo);
     m_attArticulation = std::make_unique<ComboAtt> (apvts, "articulation",   m_artCombo);
-    m_attAutoRiff     = std::make_unique<ButtonAtt>(apvts, "autoInhaleRiff", m_autoRiffBtn);
+    m_attDrone        = std::make_unique<ComboAtt> (apvts, "droneMode",      m_droneCombo);
 }
 
 //==============================================================================
@@ -884,15 +897,17 @@ void KhaenEditor::resized()
         m_knobBreathSpeed.setBounds(row2.removeFromLeft(colW).reduced(juce::roundToInt(3 * scale), juce::roundToInt(2 * scale)));
         m_knobSuctionBite.setBounds(row2.reduced(juce::roundToInt(3 * scale), juce::roundToInt(2 * scale)));
 
-        // Row 3: VOCAL TRACT & TONGUE CONTACT (Hunt-Crossley & Vocal Formant)
+        // Row 3: VOCAL TRACT & TONGUE CONTACT (symmetrical 2-column)
         auto row3 = physArea.removeFromTop(rowH);
         m_knobVocalTract.setBounds(row3.removeFromLeft(colW).reduced(juce::roundToInt(3 * scale), juce::roundToInt(2 * scale)));
         m_knobTongue.setBounds(row3.reduced(juce::roundToInt(3 * scale), juce::roundToInt(2 * scale)));
 
-        // Row 4: VEL SENS & AUTO-RIFF (Dynamic velocity sensitivity & inhale riff)
+        // Row 4: VEL SENS & DRONE selector
         auto row4 = physArea.removeFromTop(rowH);
         m_knobVelSens.setBounds(row4.removeFromLeft(colW).reduced(juce::roundToInt(3 * scale), juce::roundToInt(2 * scale)));
-        m_autoRiffBtn.setBounds(row4.reduced(juce::roundToInt(4 * scale), juce::roundToInt(16 * scale)));
+        auto droneArea = row4.reduced(juce::roundToInt(8 * scale), juce::roundToInt(20 * scale));
+        m_droneLabel.setBounds(droneArea.removeFromTop(juce::roundToInt(14 * scale)));
+        m_droneCombo.setBounds(droneArea.removeFromTop(juce::roundToInt(22 * scale)));
         
         // Bottom: Material & Articulation Combos (Symmetrically centered)
         int comboW = juce::roundToInt(180 * scale);

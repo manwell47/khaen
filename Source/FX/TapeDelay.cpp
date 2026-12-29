@@ -161,8 +161,9 @@ void TapeDelay::process (juce::AudioBuffer<float>& buffer)
         // 5. Write to delay buffer
         if (m_params.pingPong)
         {
-            m_bufL[static_cast<size_t>(m_writeL)] = dryL + fbR;
-            m_bufR[static_cast<size_t>(m_writeR)] = dryR + fbL;
+            // The input enters on the left only: fed to both sides, a mono source would never bounce
+            m_bufL[static_cast<size_t>(m_writeL)] = 0.5f * (dryL + dryR) + fbR;
+            m_bufR[static_cast<size_t>(m_writeR)] = fbL;
         }
         else
         {

@@ -66,7 +66,7 @@ This plugin physical model simulates the hydrodynamics of free-reed brass tongue
 
 ### Key Highlights
 - **16-Voice MPE Polyphonic Engine**: Per-note continuous breath pressure modulation, polyphonic pitch glissando, and timbral slide response.
-- **Advanced Physical Modeling DSP**: Hirschberg fluid-dynamic reed excitation, dual digital waveguides, Hunt-Crossley nonlinear collision model, and fractional delay lines with Thiran 1st-order allpass interpolation.
+- **Advanced Physical Modeling DSP**: Additive reed synthesis with recursive quadrature oscillators, a light breath-dependent asymmetric saturation, and pipe resonance and vocal formant filters.
 - **Integrated HELP Overlay & Manual**: In-plugin interactive user manual detailing Khaen acoustics, performance keyswitches, and full parameter reference guide.
 - **Modern 2D Vector Visualizer Engine**: Four selectable 2D visualizer modes (**Aero-Vectorial**, **Reed Matrix**, **Aurora RTA**, and **3D Modal Waterfall**) with atmospheric *Breath of Laos* background image integration.
 - **Dynamic Acoustic Resonators**: Morph between Bamboo, Aged Bamboo, Jade, Brass, Dark Wood, PVC, and Synthetic materials.
@@ -85,7 +85,7 @@ Khaen includes an interactive **HELP User Manual & Instruction Guide Overlay** d
 Clicking the **"HELP"** button in the header toolbar opens an overlay with 4 navigable documentation sections:
 
 1. **INTRODUCCION**: Cultural origin of the Khaen, free-reed acoustics, and physical modeling synthesis principles (IWK Vienna / MDW research).
-2. **COMO USAR**: Performance guide, polyphony, continuous breath dynamics, performance keyswitches (`C1` Exhale / `D1` Inhale), Auto-Riff, and articulation modes.
+2. **COMO USAR**: Performance guide, polyphony, continuous breath dynamics, performance keyswitches (`C1` Exhale / `D1` Inhale), the drone selector, and articulation modes.
 3. **MANUAL PARAMETROS**: Complete detailed manual for every knob and control in the Macro, Physics, Vocal Tract, and Master sections.
 4. **EFECTOS & VISUALIZADOR**: Technical manual for the Tape Delay, Harmonizer, Crystallizer, Laos Reverb, and 2D Vector Visualizer modes.
 
@@ -127,14 +127,18 @@ The visualizer component features 4 high-performance 2D modes:
 ### 2. Physical Model & Reed Physics (Right Side Panel)
 - **STIFFNESS (`reedStiffness`, 0.00 - 1.00)**: Mechanical stiffness of the brass free-reed cantilever. Higher values produce brighter, sharper harmonics.
 - **BORE DIAMETER (`boreDiameter`, 8.0 - 30.0 mm)**: Inner diameter of the bamboo resonator pipe. Modifies fundamental timbre, acoustic Q, and volume.
-- **BREATH SPEED (`breathSpeed`, 0.20 - 3.00)**: Response speed of internal air pressure fluctuations to MIDI input dynamics.
+- **BREATH SPEED (`breathSpeed`, 0.20 - 3.00)**: Rate, in Hz, of the gentle breathing swell (about 2 dB) of held notes.
 - **SUCTION BITE (`suctionBite`, 0.00 - 1.00)**: Transient pop intensity at the start of inhalation (suction cycle).
 - **VOCAL TRACT (`vocalTract`, 0.00 - 1.00)**: Oral cavity formant filter modulation ([u] at 280 Hz to [i] at 2600 Hz).
 - **TONGUE TIME (`tongueContact`, 10.0 - 100.0 ms)**: Contact damping duration during staccato and slap tongue articulations.
 - **VELOCITY SENS (`velocitySens`, 0.00 - 1.00)**: Dynamic sensitivity to incoming MIDI note-on velocity.
 - **MATERIAL (`material`)**: Selectable pipe material (Bamboo, Aged Bamboo, Jade, Brass, PVC, Dark Wood, Metal).
 - **ARTICULATION (`articulation`)**: Playing style (Legato, Portato, Staccato, Slap Tongue).
-- **AUTO-RIFF (`autoInhaleRiff`)**: Automatic traditional Lao Molam trills between held melody notes and drones.
+- **LIP DAMPING (`lipDamping`)**: Tighter lips darken the reed. No knob in the plugin window yet; use the host's parameter list or the MIDI map.
+- **BORE REFLECTION (`boreReflection`)**: Harder pipe walls make the pipe resonate more. No knob in the plugin window yet, as above.
+- **DRONE (`droneMode`)**: `Off`, `Auto` or `Wax (Latch)`.
+  - *Auto* starts the drone when two held notes are exactly 5, 7 or 12 semitones apart for at least 150 ms.
+  - *Wax* latches the notes held for at least 150 ms and keeps them sounding after the keys are released, so a melody can be played over them. Changing the mode, CC 123 or CC 120 stops them.
 
 ### 3. Master Controls (Header)
 - **MASTER VOLUME (`masterVolume`, -24.0 to +6.0 dB)**: Master output level. A peak limiter after it keeps the output at or below -0.3 dBFS.
@@ -143,7 +147,9 @@ The visualizer component features 4 high-performance 2D modes:
 - **PITCH BEND RANGE (`pitchBendRange`, 1 - 48 semitones, default 2)**: Range of the pitch wheel for standard MIDI controllers. It has no knob in the plugin window yet; change it from the host's parameter list.
 - **MPE**: Turns on when the controller sends the MPE Configuration Message. Per-note bend is then ±48 semitones unless the controller sets another range.
 - **Polyphony**: 16 voices. The next note takes over the oldest one after a 4 ms fade-out.
-- **CC 123 (All Notes Off) and CC 120 (All Sound Off)**: Stop every note and also the delay and reverb tails, in under half a second.
+- **CC 123 (All Notes Off)**: Stops every note, latched drones included. Delay, crystallizer and reverb tails decay naturally.
+- **CC 120 (All Sound Off)**: Stops every note and also cuts the effect tails.
+- **Delay tempo**: *Tap* sets the delay time from your taps and turns *Sync* off; *Sync* follows the host tempo.
 
 ---
 
@@ -226,7 +232,7 @@ Khaen/
 │   ├── PluginEditor.h/cpp      # Main GUI editor, vector look-and-feel & dialog manager
 │   │
 │   ├── DSP/
-│   │   ├── FreeReedModel.h/cpp      # Hirschberg reed, Hunt-Crossley collision & digital waveguides
+│   │   ├── FreeReedModel.h/cpp      # Additive reed, breath saturation, pipe resonance & formants
 │   │   ├── KhaenVoice.h/cpp         # Polyphonic 16-voice MPE voice handler
 │   │   ├── KhaenSynthesiser.h/cpp   # MIDI handling, MPE zones & 16-voice allocation
 │   │   └── OutputLimiter.h          # Output peak limiter with gain reduction readout
@@ -254,6 +260,9 @@ Khaen/
 └── Tests/
     ├── DspTest.cpp             # Tests 1-14: DSP, visualizer, MIDI CC & host configurations
     ├── Phase1Test.cpp          # Tests 15-23: voices, state, pitch bend, levels & real-time safety
+    ├── Phase2Test.cpp          # Tests 24-31: velocity, controls, crystallizer, tempo & drone
+    ├── CpuBenchmark.cpp        # CPU load with 16 voices at 48 and 96 kHz
+    ├── TestHelpers.h           # Rendering and measuring helpers
     ├── RealtimeAudit.h/cpp     # Counts heap operations and locks during a test
     └── TestSuites.h            # Suite entry points
 ```

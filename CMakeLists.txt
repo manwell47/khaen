@@ -191,6 +191,8 @@ juce_generate_juce_header(KhaenDspTest)
 target_sources(KhaenDspTest PRIVATE
     Tests/DspTest.cpp
     Tests/Phase1Test.cpp
+    Tests/Phase2Test.cpp
+    Tests/CpuBenchmark.cpp
     Tests/RealtimeAudit.cpp
 )
 if(MSVC)
@@ -223,7 +225,7 @@ target_link_libraries(KhaenDspTest PRIVATE
 
 enable_testing()
 # Independent suites, one process each, so that CTest can run them in parallel.
-# None of them measures CPU time; a benchmark must be added with RUN_SERIAL TRUE.
+# Only Khaen.benchmark measures CPU time: RUN_SERIAL keeps every other test out of its way.
 add_test(NAME Khaen.core         COMMAND KhaenDspTest core)
 set(KHAEN_TESTS Khaen.core)
 foreach(suite hosts-fresh hosts-reused)
@@ -236,7 +238,14 @@ foreach(name hanging stealing isolation editor presets pitchbend expression gain
     add_test(NAME Khaen.phase1.${name} COMMAND KhaenDspTest phase1 ${name})
     list(APPEND KHAEN_TESTS Khaen.phase1.${name})
 endforeach()
+foreach(name velocity saturation controls sweep reverse pitchfeedback tempo drone)
+    add_test(NAME Khaen.phase2.${name} COMMAND KhaenDspTest phase2 ${name})
+    list(APPEND KHAEN_TESTS Khaen.phase2.${name})
+endforeach()
+add_test(NAME Khaen.benchmark COMMAND KhaenDspTest benchmark)
+list(APPEND KHAEN_TESTS Khaen.benchmark)
 set_tests_properties(${KHAEN_TESTS} PROPERTIES TIMEOUT 300)
+set_tests_properties(Khaen.benchmark PROPERTIES RUN_SERIAL TRUE)
 
 # ─── Build summary ────────────────────────────────────────────────────────────
 message(STATUS "")

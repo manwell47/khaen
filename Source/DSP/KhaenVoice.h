@@ -20,7 +20,7 @@ public:
     {
         int   channel       = 1;
         int   number        = 60;
-        float velocity      = 0.8f;
+        float velocity      = 0.8f;  // as played, 0..1
         float bendSemitones = 0.f;
         float pressure      = 0.f;
         float timbre        = 0.5f;
@@ -59,6 +59,9 @@ public:
     void setPressure (float pressure);
     void setTimbre (float timbre);
 
+    /** MIDI velocity (0..1] to playing strength. The softest note keeps about an eighth of the range. */
+    static float expressiveVelocity (float velocity) noexcept;
+
     /** Adds this voice to the buffer. */
     void render (float* output, int numSamples);
 
@@ -73,6 +76,8 @@ public:
 
     bool keyDown        = false;  // physical key state, managed by the synthesiser
     bool sostenutoHeld  = false;  // latched by the sostenuto pedal
+    bool waxed          = false;  // latched as a drone, also managed by the synthesiser
+    int  heldSamples    = 0;      // how long the key has been down
 
 private:
     enum class State { Idle, Sounding, FadingOut };
@@ -81,6 +86,7 @@ private:
     void beginFade();
     void finishFade();
     float breathFor (float pressure) const noexcept { return pressure > 0.01f ? pressure : m_velocity; }
+    void updateModel (int numSamples) noexcept;
 
     FreeReedModel m_model;
     State  m_state     = State::Idle;

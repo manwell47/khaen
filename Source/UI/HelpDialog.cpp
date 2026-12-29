@@ -111,8 +111,8 @@ void HelpDialog::updateTextContent()
           << "modelado fisico puro en tiempo real que simula el acoplamiento aeroelastico no lineal entre\n"
           << "las lenguetas de bronce (Free Reeds) y la resonancia de la columna de aire en los tubos de bambu:\n\n"
           << " * Ecuaciones no lineales de flujo de masa a traves del area de abertura de la lengueta.\n"
-          << " * Modelo de impacto Hunt-Crossley para el choque y amortiguacion de lengueta (Slap Tongue).\n"
-          << " * Guias de onda digitales (Digital Waveguides) con perdidas viscotermicas en los tubos.\n"
+          << " * Saturacion aerodinamica asimetrica que crece con la presion del soplo.\n"
+          << " * Resonancia de los tubos segun su material, su diametro y la reflexion de sus paredes.\n"
           << " * Simulacion de cavidad vocal y garganta del interprete (Vocal Tract Formant Filtering).\n\n"
           << "El resultado es una expresividad dinamica viva donde la presion de respiracion, la tecnica\n"
           << "de mordida y las articulaciones responden de forma continua al teclado y controladores MIDI.\n";
@@ -139,10 +139,14 @@ void HelpDialog::updateTextContent()
           << " * Portato: Ataque articulado con leve separacion respiratoria entre notas.\n"
           << " * Staccato: Notas cortas con amortiguacion rapida por contacto de lengua.\n"
           << " * Slap Tongue: Ataque percusivo fuerte simulando el chasquido seco de lengueta contra el canal.\n\n"
-          << "4. FUNCION AUTO-RIFF\n"
-          << "---------------------\n"
-          << "Al activar 'AUTO-RIFF', el motor sintetiza de forma autonoma los trinos y adornos rapidos\n"
-          << "tipicos del estilo Lao Molam cuando se mantienen notas melodicas junto a notas de dron.\n";
+          << "4. SELECTOR DE DRON (BORDON)\n"
+          << "-----------------------------\n"
+          << " * Off: Sin bordon automatico.\n"
+          << " * Auto: Al mantener 150 ms dos notas a distancia de cuarta, quinta u octava exactas\n"
+          << "   (5, 7 o 12 semitonos), la respiracion se fija en succion hasta soltarlas.\n"
+          << " * Wax: Como la cera que tapa un orificio del khaen. Las notas mantenidas 150 ms siguen\n"
+          << "   sonando al soltarlas. Al levantar todas las teclas el bordon queda fijado y se puede\n"
+          << "   tocar una melodia encima. Se apaga al cambiar de modo o con CC 120 / CC 123.\n";
     }
     else if (m_activeSection == 2)
     {
@@ -158,7 +162,7 @@ void HelpDialog::updateTextContent()
           << "--------------------------------------------------\n"
           << " * STIFFNESS (0.00 - 1.00): Rigidez de la lengueta de bronce. Valores altos aumentan la agudeza.\n"
           << " * BORE DIAMETER (8.0 - 30.0 mm): Diametro interno del tubo de bambu. Cambia el timbre y volumen.\n"
-          << " * BREATH SPEED (0.20 - 3.00): Velocidad de reaccion del aire ante cambios de presion MIDI.\n"
+          << " * BREATH SPEED (0.20 - 3.00): Ritmo (Hz) del vaiven de la respiracion en notas mantenidas.\n"
           << " * SUCTION BITE (0.00 - 1.00): Intensidad del chasquido al iniciar la succion de inhalacion.\n"
           << " * VOCAL TRACT (0.00 - 1.00): Modulacion de formantes de la cavidad bucal del interprete.\n"
           << " * TONGUE TIME (10.0 - 100.0 ms): Tiempo de amortiguacion en ataques staccato y slap.\n"

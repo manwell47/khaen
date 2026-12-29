@@ -7,7 +7,8 @@ namespace
     constexpr float kVoiceGain         = 0.58f;
     constexpr float kPolyphonyExponent = 0.5f;   // 0.5 keeps the power of a chord close to that of one note
     constexpr float kPolyphonySmoothMs = 10.f;
-    constexpr int   kControlInterval   = 32;     // samples between polyphony gain updates
+    constexpr int   kControlInterval   = FreeReedModel::kControlInterval; // samples between gain, breath and drone updates
+    constexpr float kSwellDepth        = 0.20f;  // the breathing swell takes the pressure down by up to 20 % (2 dB)
 }
 
 //==============================================================================
@@ -22,6 +23,8 @@ void KhaenSynthesiser::prepare (double sampleRate, int blockSize)
     for (auto& voice : m_voices)
         voice->prepare(sampleRate, blockSize);
 
+    m_sampleRate = sampleRate;
+    m_droneHold  = juce::roundToInt(0.001 * kDroneHoldMs * sampleRate);
     m_polyGainCoeff = 1.f - std::exp(-1.f / (0.001f * kPolyphonySmoothMs * static_cast<float>(sampleRate)));
     reset();
 }
@@ -34,13 +37,17 @@ void KhaenSynthesiser::reset()
     m_channels.fill({});
     m_breath.phase.store(0.f, std::memory_order_relaxed);
     m_breath.sustainedBass.store(false, std::memory_order_relaxed);
-    m_wasSilent = true;
+    m_breath.swell.store(1.f, std::memory_order_relaxed);
+    m_breathCycle = 0.f;
+    m_waxOpen     = true;
+    m_wasSilent   = true;
 }
 
 void KhaenSynthesiser::setModelParameters (const FreeReedModel::Parameters& params)
 {
     for (auto& voice : m_voices)
         voice->setModelParameters(params);
+    m_breathSpeedHz = params.breathSpeedHz;
 }
 
 void KhaenSynthesiser::setPitchBendRange (int semitones)
@@ -97,9 +104,11 @@ void KhaenSynthesiser::renderVoices (float* output, int numSamples)
         for (auto& voice : m_voices)
             silent = silent && voice->isIdle();
 
+        updateDrone(n);
         if (silent)
         {
-            m_wasSilent = true;
+            m_wasSilent   = true;
+            m_breathCycle = 0.f; // the next phrase starts at the top of a breath
             continue;
         }
 
@@ -107,6 +116,7 @@ void KhaenSynthesiser::renderVoices (float* output, int numSamples)
         if (m_wasSilent)
             m_polyGain = target;
         m_wasSilent = false;
+        updateBreath(n);
 
         for (auto& voice : m_voices)
             voice->render(output + pos, n);
@@ -119,6 +129,81 @@ void KhaenSynthesiser::renderVoices (float* output, int numSamples)
     }
 }
 
+void KhaenSynthesiser::updateBreath (int numSamples) noexcept
+{
+    const float dip = 0.5f - 0.5f * std::cos(juce::MathConstants<float>::twoPi * m_breathCycle);
+    m_breath.swell.store(1.f - kSwellDepth * dip, std::memory_order_relaxed);
+
+    m_breathCycle += m_breathSpeedHz * static_cast<float>(numSamples) / static_cast<float>(m_sampleRate);
+    m_breathCycle -= std::floor(m_breathCycle);
+}
+
+//==============================================================================
+void KhaenSynthesiser::setDroneMode (DroneMode mode)
+{
+    if (mode == m_droneMode)
+        return;
+
+    m_droneMode = mode;
+    m_waxOpen   = true;
+    for (auto& voice : m_voices)
+        voice->waxed = false;
+    releaseUnheldVoices();
+}
+
+bool KhaenSynthesiser::isDroneIntervalHeld() const noexcept
+{
+    auto counts = [this](const KhaenVoice& v) { return v.isHeld() && v.keyDown && v.heldSamples >= m_droneHold; };
+
+    for (size_t i = 0; i < m_voices.size(); ++i)
+        if (counts(*m_voices[i]))
+            for (size_t j = i + 1; j < m_voices.size(); ++j)
+                if (counts(*m_voices[j]))
+                {
+                    const int distance = std::abs(m_voices[i]->getNote().number - m_voices[j]->getNote().number);
+                    if (distance == 5 || distance == 7 || distance == 12)
+                        return true;
+                }
+    return false;
+}
+
+void KhaenSynthesiser::updateDrone (int numSamples) noexcept
+{
+    bool anyKeyDown = false, anyWaxed = false;
+    for (auto& voice : m_voices)
+    {
+        if (! voice->isHeld())
+            continue;
+
+        if (voice->keyDown)
+        {
+            anyKeyDown = true;
+            voice->heldSamples = juce::jmin(m_droneHold, voice->heldSamples + numSamples);
+            if (m_droneMode == DroneMode::Wax && m_waxOpen && voice->heldSamples >= m_droneHold)
+                voice->waxed = true;
+        }
+        anyWaxed = anyWaxed || voice->waxed;
+    }
+
+    if (! anyWaxed)
+        m_waxOpen = true;  // nothing set yet, or the drone was stopped by a panic message
+    else if (! anyKeyDown)
+        m_waxOpen = false;
+
+    setDroneActive(m_droneMode == DroneMode::Wax ? anyWaxed
+                                                 : m_droneMode == DroneMode::Auto && isDroneIntervalHeld());
+}
+
+void KhaenSynthesiser::setDroneActive (bool active) noexcept
+{
+    if (m_breath.sustainedBass.load(std::memory_order_relaxed) == active)
+        return;
+
+    m_breath.sustainedBass.store(active, std::memory_order_relaxed);
+    m_breath.phase.store(active ? juce::MathConstants<float>::pi : 0.f, std::memory_order_relaxed);
+}
+
+//==============================================================================
 float KhaenSynthesiser::getPolyphonyGain() const noexcept
 {
     float count = 0.f;
@@ -200,14 +285,18 @@ void KhaenSynthesiser::noteOn (int channel, int note, float velocity)
     if (isMpeActive() && ! zoneFor(channel).isActive())
         return;
 
-    bool channelInUse = false;
+    bool channelInUse = false, wasWaxed = false;
     for (auto& voice : m_voices)
     {
         if (! voice->isHeld() || voice->getNote().channel != channel)
             continue;
 
         if (voice->getNote().number == note)
+        {
+            wasWaxed = wasWaxed || voice->waxed;
+            voice->waxed = false;
             voice->release(); // same key again: the previous note ends
+        }
         else
             channelInUse = true;
     }
@@ -243,6 +332,8 @@ void KhaenSynthesiser::noteOn (int channel, int note, float velocity)
 
     voice->keyDown       = true;
     voice->sostenutoHeld = false;
+    voice->waxed         = wasWaxed; // striking a drone note again does not end the drone
+    voice->heldSamples   = 0;
 }
 
 void KhaenSynthesiser::noteOff (int channel, int note)
@@ -273,15 +364,21 @@ void KhaenSynthesiser::noteOff (int channel, int note)
 
 void KhaenSynthesiser::allNotesOff()
 {
-    // Every channel and every note, pedals included, so that nothing can be left hanging
+    // Every channel and every note, pedals and drone included, so that nothing can be left hanging
     for (auto& voice : m_voices)
+    {
+        voice->waxed = false;
         voice->release();
+    }
 }
 
 void KhaenSynthesiser::allSoundOff()
 {
     for (auto& voice : m_voices)
+    {
+        voice->waxed = false;
         voice->fadeOut();
+    }
 }
 
 void KhaenSynthesiser::resetControllers (int channel)
@@ -303,11 +400,13 @@ KhaenVoice* KhaenSynthesiser::findIdleVoice() const noexcept
 
 KhaenVoice* KhaenSynthesiser::findVoiceToSteal() const noexcept
 {
-    // The oldest voice, but one that is already in its release goes before any held note
+    // First a voice that is already in its release, last a drone; within each group, the oldest
+    auto rank = [](const KhaenVoice& v) { return v.isReleased() ? 0 : v.waxed ? 2 : 1; };
+
     KhaenVoice* best = m_voices.front().get();
     for (auto& voice : m_voices)
-        if (voice->isReleased() != best->isReleased() ? voice->isReleased()
-                                                      : voice->getNote().order < best->getNote().order)
+        if (rank(*voice) != rank(*best) ? rank(*voice) < rank(*best)
+                                        : voice->getNote().order < best->getNote().order)
             best = voice.get();
     return best;
 }
@@ -373,7 +472,7 @@ bool KhaenSynthesiser::isPedalHolding (const KhaenVoice& voice) const noexcept
 {
     const int channel = voice.getNote().channel;
     const auto zone = zoneFor(channel);
-    return voice.sostenutoHeld || state(channel).sustain
+    return voice.waxed || voice.sostenutoHeld || state(channel).sustain
         || (zone.isActive() && state(zone.getMasterChannel()).sustain);
 }
 

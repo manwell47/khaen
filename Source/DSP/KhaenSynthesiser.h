@@ -17,12 +17,23 @@
  * +/-48 semitones unless the controller asks for another range.
  *
  * Notes C1-B1 (24-35) are breath keyswitches and never sound.
+ *
+ * Drone modes. While a drone is active the breath stays on suction.
+ *   Off:  nothing.
+ *   Auto: active while two keys exactly 5, 7 or 12 semitones apart are held, once both have
+ *         been down for 150 ms.
+ *   Wax:  like the wax that khaen players press on a finger hole. The keys held for 150 ms go
+ *         on sounding after they are let go. Once every key is up the drone is set, and later
+ *         notes play normally over it. It ends when the mode changes or with CC 120 / CC 123.
  */
 class KhaenSynthesiser
 {
 public:
     static constexpr int kNumVoices = 16;
     static constexpr int kDefaultPitchBendRange = 2;
+    static constexpr float kDroneHoldMs = 150.f;
+
+    enum class DroneMode { Off = 0, Auto, Wax };
 
     KhaenSynthesiser();
 
@@ -39,6 +50,8 @@ public:
 
     /** When enabled (the default), a note beyond the 16th recycles the oldest voice. */
     void setNoteStealingEnabled (bool shouldSteal) noexcept { m_stealing = shouldSteal; }
+
+    void setDroneMode (DroneMode mode);
 
     bool isMpeActive() const noexcept { return m_zones.isActive(); }
 
@@ -88,6 +101,11 @@ private:
     bool  isPedalHolding (const KhaenVoice& voice) const noexcept;
     void  releaseUnheldVoices();
 
+    void  updateBreath (int numSamples) noexcept;
+    void  updateDrone (int numSamples) noexcept;
+    bool  isDroneIntervalHeld() const noexcept;
+    void  setDroneActive (bool active) noexcept;
+
     void  renderVoices (float* output, int numSamples);
     float getPolyphonyGain() const noexcept;
 
@@ -102,6 +120,13 @@ private:
     juce::uint64 m_noteCounter   = 0;
     int          m_bendRange     = kDefaultPitchBendRange;
     bool         m_stealing      = true;
+
+    DroneMode    m_droneMode      = DroneMode::Auto;
+    bool         m_waxOpen        = true;    // held notes may still join the wax drone
+    int          m_droneHold      = 1;       // samples
+    float        m_breathSpeedHz  = 1.2f;
+    float        m_breathCycle    = 0.f;     // position in the breathing swell, in turns
+    double       m_sampleRate     = 44100.0;
 
     float m_polyGain       = 1.f;
     float m_polyGainCoeff  = 0.01f;

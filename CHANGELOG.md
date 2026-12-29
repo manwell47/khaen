@@ -12,23 +12,39 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Notes no longer hang when a keyswitch (C1-B1) arrives while they are being released.
-  CC 123 and CC 120 now always silence the instrument, delay and reverb tails included.
+  CC 123 always stops every note and lets the effect tails decay; CC 120 cuts the tails too.
 - Voices are no longer lost each time the host restarts audio; before, the plugin ended up silent.
 - The 17th note now sounds: it takes over the oldest voice after a 4 ms fade-out.
 - Two instances no longer affect each other's breathing.
 - Opening the editor no longer changes the reverb, and reverb presets work with the editor closed.
 - The active preset is saved and restored with the project.
 - No memory allocation or locks in audio and MIDI processing, MIDI Learn included.
+- Low velocities are now soft: velocity 1 used to play almost as loud as 100.
+- Breath Speed, Lip Damping, Bore Reflection, the Resonance macro and the delay's HF Damping and
+  Ping-Pong had no audible effect, or almost none. They work now.
+- Crystallizer: Reverse Echo keeps the original pitch, and Pitch Feedback really feeds the shifted
+  sound back into its delay.
+- A tapped tempo is no longer overwritten by the host tempo, and presets keep their delay times.
+- The automatic drone no longer starts with intervals such as B-C.
 
 ### Changed
 
 - The pitch wheel now bends the whole chord by ±2 semitones (new `pitchBendRange` parameter,
   1 to 48). ±48 semitones applies only to MPE controllers that announce themselves as such.
 - Levels recalibrated: the instrument is quieter than 1.0.1, chords most of all.
+- The sound engine uses about 20 times less CPU: 16 voices went from 78 % to 3.4 % of one core at
+  48 kHz, and from 155 % to 6.7 % at 96 kHz, on the development machine.
+- Blowing harder adds a light asymmetric saturation, and held notes swell by about 2 dB.
+- Delay Sync is off by default.
 
 ### Added
 
 - Output peak limiter with a -0.3 dBFS ceiling.
+- Drone selector: Off, Auto or Wax (Latch).
+
+### Removed
+
+- Auto-Riff. Projects that automated it lose only that automation.
 
 ---
 

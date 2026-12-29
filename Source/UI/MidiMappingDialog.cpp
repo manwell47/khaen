@@ -264,6 +264,7 @@ void MidiMappingDialog::buildParameterList()
         { "DELAY",   "delayMix",        "Delay Mix" },
         { "DELAY",   "delayWow",        "Delay Wow" },
         { "DELAY",   "delayFlutter",    "Delay Flutter" },
+        { "DELAY",   "delayHfDamp",     "Delay HF Damping" },
 
         // Harmonizer
         { "HARMON",  "harmonShift",     "Harmonizer Shift" },

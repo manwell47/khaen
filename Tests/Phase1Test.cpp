@@ -3,6 +3,7 @@
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
 #include "RealtimeAudit.h"
+#include "TestHelpers.h"
 #include "TestSuites.h"
 #include <cmath>
 #include <functional>
@@ -14,149 +15,6 @@
 
 namespace
 {
-    constexpr double kSampleRate = 48000.0;
-    constexpr int    kBlockSize  = 256;
-
-    //==========================================================================
-    struct Event
-    {
-        double seconds;
-        juce::MidiMessage message;
-    };
-
-    juce::MidiMessage on(int note, int velocity = 100, int channel = 1)
-    {
-        return juce::MidiMessage::noteOn(channel, note, static_cast<juce::uint8>(velocity));
-    }
-    juce::MidiMessage off(int note, int channel = 1)         { return juce::MidiMessage::noteOff(channel, note); }
-    juce::MidiMessage cc(int number, int value, int channel = 1) { return juce::MidiMessage::controllerEvent(channel, number, value); }
-
-    using BlockCallback = std::function<void(int blockIndex)>;
-
-    /** Renders events through the processor; each event keeps its sample position. */
-    juce::AudioBuffer<float> render(KhaenAudioProcessor& proc, const std::vector<Event>& events, double seconds,
-                                    const BlockCallback& afterBlock = {})
-    {
-        const int numBlocks = static_cast<int>(std::ceil(seconds * kSampleRate / kBlockSize));
-        juce::AudioBuffer<float> out(2, numBlocks * kBlockSize);
-        juce::AudioBuffer<float> block(2, kBlockSize);
-
-        for (int b = 0; b < numBlocks; ++b)
-        {
-            juce::MidiBuffer midi;
-            for (const auto& e : events)
-            {
-                const int pos = juce::roundToInt(e.seconds * kSampleRate);
-                if (pos >= b * kBlockSize && pos < (b + 1) * kBlockSize)
-                    midi.addEvent(e.message, pos - b * kBlockSize);
-            }
-
-            block.clear();
-            proc.processBlock(block, midi);
-            for (int ch = 0; ch < 2; ++ch)
-                out.copyFrom(ch, b * kBlockSize, block, ch, 0, kBlockSize);
-
-            if (afterBlock)
-                afterBlock(b);
-        }
-        return out;
-    }
-
-    int at(double seconds) { return juce::roundToInt(seconds * kSampleRate); }
-
-    float rmsDb(const juce::AudioBuffer<float>& b, double from, double to)
-    {
-        const int start = at(from);
-        const int len   = juce::jmin(at(to), b.getNumSamples()) - start;
-        return juce::Decibels::gainToDecibels(b.getRMSLevel(0, start, len), -200.0f);
-    }
-
-    float peakDb(const juce::AudioBuffer<float>& b)
-    {
-        return juce::Decibels::gainToDecibels(b.getMagnitude(0, b.getNumSamples()), -200.0f);
-    }
-
-    float noteHz(double note) { return static_cast<float>(440.0 * std::pow(2.0, (note - 69.0) / 12.0)); }
-
-    /** Hann-windowed level of one frequency, in dBFS. */
-    float toneDb(const juce::AudioBuffer<float>& b, double from, double to, double hz)
-    {
-        const int start = at(from), n = at(to) - at(from);
-        const float* d = b.getReadPointer(0);
-        double re = 0.0, im = 0.0;
-        for (int i = 0; i < n; ++i)
-        {
-            const double w = 0.5 - 0.5 * std::cos(juce::MathConstants<double>::twoPi * i / n);
-            const double p = juce::MathConstants<double>::twoPi * hz * i / kSampleRate;
-            re += w * d[start + i] * std::cos(p);
-            im += w * d[start + i] * std::sin(p);
-        }
-        return static_cast<float>(juce::Decibels::gainToDecibels(4.0 * std::sqrt(re * re + im * im) / n, -200.0));
-    }
-
-    /** Fundamental frequency through normalised autocorrelation with parabolic interpolation. */
-    double measureHz(const juce::AudioBuffer<float>& b, double from)
-    {
-        constexpr int window = 4096;
-        const int maxLag = static_cast<int>(kSampleRate / 30.0), minLag = 8;
-        const float* d = b.getReadPointer(0) + at(from);
-
-        std::vector<double> r(static_cast<size_t>(maxLag + 2), 0.0);
-        double best = 0.0;
-        for (int lag = minLag - 1; lag <= maxLag + 1; ++lag)
-        {
-            double xy = 0.0, xx = 0.0, yy = 0.0;
-            for (int i = 0; i < window; ++i)
-            {
-                xy += static_cast<double>(d[i]) * d[i + lag];
-                xx += static_cast<double>(d[i]) * d[i];
-                yy += static_cast<double>(d[i + lag]) * d[i + lag];
-            }
-            r[static_cast<size_t>(lag)] = xy / std::sqrt(xx * yy + 1.0e-20);
-            if (lag >= minLag && lag <= maxLag)
-                best = juce::jmax(best, r[static_cast<size_t>(lag)]);
-        }
-
-        for (int lag = minLag; lag <= maxLag; ++lag)
-        {
-            const double y0 = r[static_cast<size_t>(lag - 1)], y1 = r[static_cast<size_t>(lag)], y2 = r[static_cast<size_t>(lag + 1)];
-            if (y1 >= 0.93 * best && y1 >= y0 && y1 >= y2)
-                return kSampleRate / (lag + 0.5 * (y0 - y2) / (y0 - 2.0 * y1 + y2));
-        }
-        return 0.0;
-    }
-
-    //==========================================================================
-    void setParam(KhaenAudioProcessor& p, const char* id, float value)
-    {
-        if (auto* param = p.getAPVTS().getParameter(id))
-            param->setValueNotifyingHost(param->convertTo0to1(value));
-    }
-    float getParam(KhaenAudioProcessor& p, const char* id)
-    {
-        auto* raw = p.getAPVTS().getRawParameterValue(id);
-        return raw != nullptr ? raw->load() : std::numeric_limits<float>::quiet_NaN();
-    }
-
-    std::unique_ptr<KhaenAudioProcessor> makeProcessor(bool dry)
-    {
-        auto p = std::make_unique<KhaenAudioProcessor>();
-        if (dry)
-            setParam(*p, "reverbBypass", 1.0f); // the other effects are already dry in preset 0
-        p->prepareToPlay(kSampleRate, kBlockSize);
-        return p;
-    }
-
-    bool report(const juce::String& name, bool ok, const juce::String& details = {})
-    {
-        std::cout << "  " << (ok ? "[PASS] " : "[FAIL] ") << name.toStdString();
-        if (details.isNotEmpty())
-            std::cout << " | " << details.toStdString();
-        std::cout << std::endl;
-        return ok;
-    }
-    juce::String num(double v) { return juce::String(v, 2); }
-
     //==========================================================================
     // 15. Hanging notes
     bool testHangingNotes()
@@ -193,21 +51,45 @@ namespace
             const auto name = "CC " + juce::String(panic);
 
             // Every sound source that could keep ringing: revived voices, pedal, long reverb and delay feedback
-            auto p = makeProcessor(false);
-            setParam(*p, "reverbDecay", 0.98f);
-            setParam(*p, "reverbMix", 0.6f);
-            setParam(*p, "delayBypass", 0.0f);
-            setParam(*p, "delayMix", 0.6f);
-            setParam(*p, "delayFeedback", 0.95f);
-            setParam(*p, "crystalBypass", 0.0f);
-            setParam(*p, "crystalMix", 0.5f);
-            setParam(*p, "crystalFeedback", 0.9f);
+            auto makeWet = []
+            {
+                auto wet = makeProcessor(false);
+                setParam(*wet, "reverbDecay", 0.98f);
+                setParam(*wet, "reverbMix", 0.6f);
+                setParam(*wet, "delayBypass", 0.0f);
+                setParam(*wet, "delayMix", 0.6f);
+                setParam(*wet, "delayFeedback", 0.95f);
+                setParam(*wet, "crystalBypass", 0.0f);
+                setParam(*wet, "crystalMix", 0.5f);
+                setParam(*wet, "crystalFeedback", 0.9f);
+                return wet;
+            };
+            const std::vector<Event> played { { 0.0, cc(64, 127) }, { 0.0, on(48) }, { 0.0, on(60) }, { 0.0, on(67) }, { 0.3, off(60) }, { 0.32, on(26) },
+                                              { 0.5, cc(64, 0) }, { 0.52, on(24) } };
+            auto stopped = played, released = played;
+            stopped.push_back({ 0.7, cc(panic, 0) });
+            released.push_back({ 0.7, off(48) });
+            released.push_back({ 0.7, off(67) });
 
-            const auto out = render(*p, { { 0.0, cc(64, 127) }, { 0.0, on(48) }, { 0.0, on(60) }, { 0.0, on(67) }, { 0.3, off(60) }, { 0.32, on(26) },
-                                          { 0.5, cc(64, 0) }, { 0.52, on(24) }, { 0.7, cc(panic, 0) } }, 3.0);
-            const float before = rmsDb(out, 0.5, 0.7), after = rmsDb(out, 1.2, 3.0);
-            pass &= report("15b " + name + ": voices and FX tails silent within 500 ms", before > -40.0f && after < kSilenceDb,
-                           "before " + num(before) + " dBFS, after " + num(after) + " dBFS");
+            auto voicesOnly = makeProcessor(true);
+            const auto dry = render(*voicesOnly, stopped, 1.5);
+            pass &= report("15b " + name + ": every voice stops", rmsDb(dry, 0.5, 0.7) > -40.0f && rmsDb(dry, 1.0, 1.5) < kSilenceDb,
+                           "before " + num(rmsDb(dry, 0.5, 0.7)) + " dBFS, after " + num(rmsDb(dry, 1.0, 1.5)) + " dBFS");
+
+            auto p = makeWet();
+            const auto out = render(*p, stopped, 3.0);
+            const float after = rmsDb(out, 1.2, 3.0);
+            if (panic == 120)
+            {
+                pass &= report("15f CC 120: delay, crystallizer and reverb tails are cut", rmsDb(out, 0.5, 0.7) > -40.0f && after < kSilenceDb, "after " + num(after) + " dBFS");
+            }
+            else
+            {
+                // The same tail as letting go of the keys
+                const float natural = rmsDb(render(*makeWet(), released, 3.0), 1.2, 3.0);
+                pass &= report("15f CC 123: delay, crystallizer and reverb tails decay naturally", after > -50.0f && std::abs(after - natural) < 0.5f,
+                               "after CC 123 " + num(after) + " dBFS, after releasing the keys " + num(natural) + " dBFS");
+            }
 
             const auto again = render(*p, { { 0.0, on(60) }, { 0.5, off(60) } }, 1.5);
             pass &= report("15c " + name + ": the instrument and its FX play again afterwards",

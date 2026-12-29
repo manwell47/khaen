@@ -1,4 +1,11 @@
 #include "KhaenVoice.h"
+#include <array>
+
+float KhaenVoice::expressiveVelocity (float velocity) noexcept
+{
+    constexpr float softest = 0.12f, exponent = 1.2f;
+    return softest + (1.f - softest) * std::pow(juce::jlimit(0.f, 1.f, velocity), exponent);
+}
 
 //==============================================================================
 void KhaenVoice::prepare (double sampleRate, int blockSize)
@@ -60,6 +67,8 @@ void KhaenVoice::kill()
     m_fadeRemaining = 0;
     keyDown         = false;
     sostenutoHeld   = false;
+    waxed           = false;
+    heldSamples     = 0;
 }
 
 //==============================================================================
@@ -67,7 +76,7 @@ void KhaenVoice::beginNote()
 {
     m_state        = State::Sounding;
     m_hasNext      = false;
-    m_velocity     = m_note.velocity > 0.01f ? m_note.velocity : 0.8f;
+    m_velocity     = expressiveVelocity(m_note.velocity);
     m_soundingNote = static_cast<float>(m_note.number);
 
     m_bendSmooth.setCurrentAndTargetValue(m_note.bendSemitones);
@@ -76,13 +85,10 @@ void KhaenVoice::beginNote()
     const float breath = breathFor(m_note.pressure);
     m_pressureSmooth.setCurrentAndTargetValue(0.15f * breath);
     m_pressureSmooth.setTargetValue(breath);
-    m_model.setBreathPressure(breath);
 
     m_timbreSmooth.setCurrentAndTargetValue(m_note.timbre);
-    m_model.setLipControl(m_note.timbre);
 
     m_model.noteOn(m_soundingNote, m_velocity);
-    m_model.setPitch(m_soundingNote + m_note.bendSemitones);
 }
 
 void KhaenVoice::beginFade()
@@ -115,7 +121,7 @@ void KhaenVoice::retriggerBreathPulse (float velocity, FreeReedModel::BreathDire
     if (m_state != State::Sounding || m_released || ! m_model.isSustaining())
         return;
 
-    m_model.retriggerBreathPulse(velocity, dir);
+    m_model.retriggerBreathPulse(expressiveVelocity(velocity), dir);
     m_pressureSmooth.setCurrentAndTargetValue(std::min(1.4f, m_pressureSmooth.getCurrentValue() + 0.35f * velocity));
 }
 
@@ -150,20 +156,36 @@ float KhaenVoice::getWeight() const noexcept
 }
 
 //==============================================================================
+void KhaenVoice::updateModel (int numSamples) noexcept
+{
+    m_model.setPitch(m_soundingNote + m_bendSmooth.getCurrentValue());
+    m_model.setBreathPressure(m_pressureSmooth.getCurrentValue());
+    m_model.setLipControl(m_timbreSmooth.getCurrentValue());
+
+    m_bendSmooth.skip(numSamples);
+    m_pressureSmooth.skip(numSamples);
+    m_timbreSmooth.skip(numSamples);
+}
+
 void KhaenVoice::render (float* output, int numSamples)
 {
-    for (int i = 0; i < numSamples && ! isIdle(); ++i)
-    {
-        m_model.setPitch(m_soundingNote + m_bendSmooth.getNextValue());
-        m_model.setBreathPressure(m_pressureSmooth.getNextValue());
-        m_model.setLipControl(m_timbreSmooth.getNextValue());
+    std::array<float, static_cast<size_t>(FreeReedModel::kControlInterval)> block;
 
-        float sample = m_model.processSample();
+    while (numSamples > 0 && ! isIdle())
+    {
+        int n = juce::jmin(numSamples, FreeReedModel::kControlInterval);
+        if (m_state == State::FadingOut)
+            n = juce::jmin(n, m_fadeRemaining);
+
+        updateModel(n);
+        m_model.render(block.data(), n);
 
         if (m_state == State::FadingOut)
         {
-            sample *= static_cast<float>(m_fadeRemaining) / static_cast<float>(m_fadeSamples);
-            if (--m_fadeRemaining <= 0)
+            for (int i = 0; i < n; ++i)
+                block[static_cast<size_t>(i)] *= static_cast<float>(m_fadeRemaining - i) / static_cast<float>(m_fadeSamples);
+            m_fadeRemaining -= n;
+            if (m_fadeRemaining <= 0)
                 finishFade();
         }
         else if (! m_model.isActive())
@@ -171,6 +193,8 @@ void KhaenVoice::render (float* output, int numSamples)
             kill(); // release finished, or a staccato note choked itself
         }
 
-        output[i] += sample;
+        juce::FloatVectorOperations::add(output, block.data(), n);
+        output     += n;
+        numSamples -= n;
     }
 }

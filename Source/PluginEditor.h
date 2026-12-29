@@ -105,11 +105,11 @@ private:
     juce::Label        m_matLabel;
     juce::ComboBox     m_artCombo;
     juce::Label        m_artLabel;
-    juce::ToggleButton m_autoRiffBtn { "AUTO-RIFF" };
+    juce::ComboBox     m_droneCombo;
+    juce::Label        m_droneLabel;
 
     std::unique_ptr<SliderAtt> m_attStiffness, m_attBore, m_attBreathSpeed, m_attSuctionBite, m_attVocalTract, m_attTongue, m_attVelSens;
-    std::unique_ptr<ComboAtt>  m_attMaterial, m_attArticulation;
-    std::unique_ptr<ButtonAtt> m_attAutoRiff;
+    std::unique_ptr<ComboAtt>  m_attMaterial, m_attArticulation, m_attDrone;
 
     // ── FX Tab bar ────────────────────────────────────────────────────────────
     juce::TextButton m_tabDelay       { "DELAY"        };

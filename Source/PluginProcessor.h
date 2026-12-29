@@ -109,8 +109,11 @@ public:
     float getKeyswitchPulseFlash() const noexcept { return m_keyswitchPulseFlash.load(); }
     int   getLastKeyswitchNote() const noexcept { return m_lastKeyswitchNote.load(); }
 
-    /** Tap Tempo trigger from UI / controller */
+    /** Tap Tempo, from the message thread. From the second tap on, the delay leaves the host
+        tempo (Sync goes off) and takes the time between taps. Turning Sync on, or loading a
+        preset, goes back to the host tempo. */
     void tapTempo();
+    /** Tapped tempo if there is one, host tempo otherwise. */
     float getCurrentBpm() const noexcept { return m_currentBpm.load(std::memory_order_relaxed); }
     float getTapFlash() const noexcept { return m_tapFlash.load(std::memory_order_relaxed); }
 
@@ -142,13 +145,14 @@ private:
     //==========================================================================
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
-    /** Applies a reverb preset as soon as its parameter changes, with or without an editor. */
+    /** Applies a reverb preset as soon as its parameter changes, with or without an editor,
+        and hands the tempo back to the host when Sync is turned on. */
     void parameterChanged (const juce::String& parameterID, float newValue) override;
 
     /** Updates the UI state and controller mappings from the incoming MIDI. */
     void trackMidi (const juce::MidiBuffer& midi);
 
-    /** Runs the effect chain, including the fade-out of its tails after a panic message. */
+    /** Runs the effect chain, including the fade-out of its tails after All Sound Off. */
     void processEffects (juce::AudioBuffer<float>& buffer);
     void startTailFade (float milliseconds) noexcept;
     void resetEffects();
@@ -187,14 +191,15 @@ private:
 
     // Tap tempo & BPM tracking
     std::atomic<float> m_currentBpm { 120.0f };
+    std::atomic<float> m_tappedBpm  { 0.f };    // 0 = follow the host
     std::atomic<float> m_tapFlash { 0.f };
     std::vector<double> m_tapTimes;
     juce::CriticalSection m_tapLock;
 
-    // Active held notes tracking for bass suction lock
+    // Keys held down, for the display
     std::array<bool, 128> m_heldNotes {};
 
-    // Effect tails after All Notes Off / All Sound Off: the wet signal fades out, then the effects are emptied
+    // Effect tails after All Sound Off: the wet signal fades out, then the effects are emptied
     juce::AudioBuffer<float> m_dryBuffer;
     float m_tailGain     = 1.f;
     float m_tailFadeStep = 0.f; // 0 = not fading
@@ -217,7 +222,7 @@ private:
 
     RealtimeParameterBridge::Reader m_pBreathSpeed;
     RealtimeParameterBridge::Reader m_pSuctionBite;
-    RealtimeParameterBridge::Reader m_pAutoInhaleRiff;
+    RealtimeParameterBridge::Reader m_pDroneMode;
     RealtimeParameterBridge::Reader m_pArticulation;
     RealtimeParameterBridge::Reader m_pTongueContact;
     RealtimeParameterBridge::Reader m_pVocalTract;
@@ -231,6 +236,7 @@ private:
     RealtimeParameterBridge::Reader m_pDelayPingPong;
     RealtimeParameterBridge::Reader m_pDelayWow;
     RealtimeParameterBridge::Reader m_pDelayFlutter;
+    RealtimeParameterBridge::Reader m_pDelayHfDamp;
     RealtimeParameterBridge::Reader m_pDelayBypass;
     RealtimeParameterBridge::Reader m_pDelaySync;
     RealtimeParameterBridge::Reader m_pDelayDivision;
