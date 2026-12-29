@@ -8,7 +8,7 @@
  * PresetManager — 10 Built-in Khaen Presets
  *
  * Presets are stored as ValueTree snapshots compatible with APVTS.
- * Each preset encodes physical model parameters for a distinct timbre.
+ * Each preset holds the reed and pipe parameters of a distinct timbre, plus its effect settings.
  */
 class PresetManager
 {

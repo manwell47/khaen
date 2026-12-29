@@ -7,7 +7,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [Unreleased]
+## [1.1.0] — Unreleased
+
+A new version of the sound engine and of the window. In short:
+
+- **Reliable**: no more hanging notes, lost voices, or instances affecting each other.
+- **Light**: about 20 times less CPU, with no memory allocation or locks on the audio thread.
+- **Honest controls**: every knob now has an audible effect, checked by a test.
+- **New window**: vector, resizable and with the correct Lao name, ແຄນ.
+- **New license**: GNU AGPL-3.0, as JUCE 8 requires without a commercial license.
+
+Projects saved with 1.0.1 keep their parameter values, but they will sound different: the timbre, the levels and the
+pitch bend range have changed.
 
 ### Fixed
 
@@ -39,10 +50,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   48 kHz, and from 155 % to 6.7 % at 96 kHz, on the development machine.
 - Blowing harder adds a light asymmetric saturation, and held notes swell by about 2 dB.
 - Delay Sync is off by default.
+- The project's license is now the GNU AGPL-3.0 instead of MIT, to match JUCE 8 in the distributed binaries.
+- Release builds link the MSVC runtime statically and no longer need the Visual C++ Redistributable.
+- The README describes the engine as it is: additive synthesis with saturation, pipe resonances and formant filters.
 
 ### Added
 
 - Output peak limiter with a -0.3 dBFS ceiling.
+- `THIRD_PARTY_LICENSES.md`, with the notices of JUCE, the libraries inside it and the Noto fonts.
 - Drone selector: Off, Auto or Wax (Latch). Wax memorises up to two notes and sounds them only while there is air (keys, sustain pedal or CC 2); *Clear* removes them.
 
 ### Removed
@@ -101,8 +116,8 @@ implement AVX2, plus two latent audio-thread hazards found while investigating i
 
 First public release.
 
-- 16-voice MPE polyphonic free-reed physical model: Hunt-Crossley tongue contact, continuous
-  respiratory cycle (exhale / inhale), vocal-tract formants, chiff noise.
+- 16-voice MPE polyphonic free-reed synthesizer: tongue articulations, continuous respiratory cycle
+  (exhale / inhale), vocal-tract formants, chiff noise.
 - Effects chain: Tape Delay → Harmonizer → Granular Crystallizer → Reverb engine with five Laos
   location presets.
 - Spectral analyzer with **Aurora** RTA and 2D vector modes (Aero-Vectorial, Reed Matrix) plus a

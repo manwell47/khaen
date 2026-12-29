@@ -121,7 +121,7 @@ namespace
 
 static int runCoreSuite()
 {
-    std::cout << "=== Khaen DSP Physical Model, Tape Delay & Polyphony Verification Test ===" << std::endl;
+    std::cout << "=== Khaen DSP, Tape Delay & Polyphony Verification Test ===" << std::endl;
 
     KhaenAudioProcessor processor;
     processor.prepareToPlay(44100.0, 512);

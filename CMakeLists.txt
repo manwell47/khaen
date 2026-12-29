@@ -7,7 +7,7 @@ if(NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "$<IF:$<CONFIG:Debug>,MultiThreadedDebugDLL,MultiThreaded>")
 endif()
 
-project(Khaen VERSION 1.0.1 LANGUAGES C CXX)
+project(Khaen VERSION 1.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -45,9 +45,17 @@ juce_add_plugin(Khaen
     AU_MAIN_TYPE                "kAudioUnitType_MusicDevice"
     COPY_PLUGIN_AFTER_BUILD     FALSE
     VST3_CAN_REPLACE_VST2       FALSE
-    DESCRIPTION                 "Khaen — Free Reed Physical Model Synthesizer"
+    DESCRIPTION                 "Khaen — Free Reed Additive Synthesizer"
     HARDENED_RUNTIME_ENABLED    TRUE
 )
+
+# JUCE writes the Windows version resource only if the file is missing, so in an existing build
+# folder the binaries would keep the old number after a version change. Delete it to have it rewritten.
+if(WIN32 AND NOT "${KHAEN_RESOURCE_VERSION}" STREQUAL "${PROJECT_VERSION}")
+    get_target_property(khaen_generated_dir Khaen JUCE_GENERATED_SOURCES_DIRECTORY)
+    file(REMOVE "${khaen_generated_dir}/Khaen_resources.rc")
+    set(KHAEN_RESOURCE_VERSION "${PROJECT_VERSION}" CACHE INTERNAL "Version in Khaen_resources.rc")
+endif()
 
 # Generate JuceHeader.h for legacy includes
 juce_generate_juce_header(Khaen)
@@ -262,6 +270,12 @@ foreach(name lifecycle controls knobs layout sync midilearn meters fonts renders
     add_test(NAME Khaen.phase3.${name} COMMAND KhaenDspTest phase3 ${name})
     list(APPEND KHAEN_TESTS Khaen.phase3.${name})
 endforeach()
+if(WIN32)
+    add_test(NAME Khaen.version COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+        -File "${CMAKE_CURRENT_SOURCE_DIR}/Tests/CheckVersion.ps1"
+        ${PROJECT_VERSION} "$<TARGET_FILE:Khaen_VST3>" "$<TARGET_FILE:Khaen_Standalone>")
+    list(APPEND KHAEN_TESTS Khaen.version)
+endif()
 add_test(NAME Khaen.benchmark COMMAND KhaenDspTest benchmark)
 list(APPEND KHAEN_TESTS Khaen.benchmark)
 set_tests_properties(${KHAEN_TESTS} PROPERTIES TIMEOUT 300)

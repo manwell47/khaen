@@ -33,7 +33,7 @@
 
 ## Fase 2: DSP, Controles Muertos y Rendimiento (P1)
 - [x] Optimizar `FreeReedModel.cpp:548`: bajar CPU de 16 voces @ 48 kHz de 74 % a < 15 % (y < 35 % @ 96 kHz)
-- [x] Eliminar código muerto de colisión Hunt-Crossley; sustituir carácter de sobre-soplo por saturación aerodinámica asimétrica ligera pre-formantes
+- [x] Eliminar el código muerto de colisión no lineal de la lengua; sustituir carácter de sobre-soplo por saturación aerodinámica asimétrica ligera pre-formantes
 - [x] Retirar `Auto-Riff` del APVTS y de la UI; cablear y verificar por test `Breath Speed`, `Lip Damping`, `Bore Reflection` y `HF Damping`
 - [x] Fix Crystallizer `Reverse Echo` (500 Hz entrada -> 500 Hz salida, doble cabezal solapado con ventana Hann)
 - [x] Fix Crystallizer `Pitch Feedback` (realimentación real limitada `< 0.95`)
@@ -58,7 +58,7 @@
 
 ## Fase 3: Rediseño Estético y UI Vectorial (P2)
 - [x] Crear `KhaenTheme.h` y `KhaenLookAndFeel` 100 % vectorial + fuentes incrustadas en `BinaryData`
-- [x] Corregir grafía a **ແຄນ** en UI, iconos y recursos (eliminar las variantes oriya `ଖେନ` / `ଖେນ` y el tailandés `แคน` como nombre/marca)
+- [x] Corregir grafía a **ແຄນ** en UI, iconos y recursos (eliminar las variantes en alfabeto oriya y tailandés como nombre/marca)
 - [x] Reconstruir layout `960 × 560` redimensionable (`75 %`–`150 %`): Header, Engine, Tubos de Bambú/Onda, FX
 - [x] Implementar `KhaenKnob` unificado, medidor estéreo + LED de GR y bypass reales de FX
 - [x] Generar renders PNG temporales a `75 %`, `100 %` y `150 %` + test de 20 ciclos abrir/cerrar sin fugas ni mutación de estado
@@ -71,7 +71,16 @@
 > - Pendiente para la Fase 4: capturas nuevas del `README.md` y grafía **ແຄນ** en su texto.
 
 ## Fase 4: Documentación, Licencia y Release Gate (P3)
-- [ ] Reescribir `README.md` describiendo el motor real (aditivo + formantes), actualizar capturas y corregir **ແຄນ**
-- [ ] Alinear `LICENSE` y avisos de distribución con JUCE 8 (AGPLv3)
+- [x] Reescribir `README.md` describiendo el motor real (aditivo + formantes), actualizar capturas y corregir **ແຄນ**
+- [x] Alinear `LICENSE` y avisos de distribución con JUCE 8 (AGPLv3)
+- [x] Compilar la Release 1.1.0 sin dependencia de Visual C++ Redistributable, con suite completa y benchmark aislado en verde
 - [ ] Validar con `pluginval` nivel 8+ sin errores ni warnings en hilo de audio
 - [ ] Pruebas manuales en Cubase (3 instancias, 48/96 kHz, automatización, guardar/reabrir, render offline, escucha crítica)
+
+> **Estado de la Fase 4:** hecha la parte automatizable, salvo `pluginval`. Suite completa: 40/40 en verde.
+>
+> - **Pendiente:** `pluginval` (no está instalado en el equipo; el comando está en el `README.md`) y las pruebas manuales en Cubase.
+> - Licencia: GNU AGPL-3.0, con los avisos de JUCE, sus librerías internas y las fuentes Noto en `THIRD_PARTY_LICENSES.md`.
+> - Versión 1.1.0. JUCE no rehacía el recurso de versión de Windows en una carpeta de build ya existente, y los binarios seguían declarando 1.0.1. Corregido en `CMakeLists.txt` y vigilado por el test `Khaen.version`.
+> - CPU final con 16 voces, en % de un núcleo (`KhaenDspTest benchmark`, ejecutado solo): motor 3.32 a 48 kHz y 6.66 a 96 kHz; plugin con todos los efectos (Breath of Laos) 4.64 y 9.28.
+> - Al publicar: poner la fecha de la 1.1.0 en `CHANGELOG.md`, actualizar la descarga del `README.md` e incluir `LICENSE` y `THIRD_PARTY_LICENSES.md` en el ZIP.

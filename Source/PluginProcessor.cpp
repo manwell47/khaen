@@ -64,7 +64,7 @@ APVTS::ParameterLayout KhaenAudioProcessor::createParameterLayout()
     auto ms   = [](float lo, float hi) { return juce::NormalisableRange<float>(lo, hi, 0.1f); };
     auto semi = []() { return juce::NormalisableRange<float>(-24.f, 24.f, 1.0f); };
 
-    // ── Physical model ────────────────────────────────────────────────────────
+    // ── Reed, pipe & breath ───────────────────────────────────────────────────
     params.add(std::make_unique<juce::AudioParameterFloat>("reedStiffness",  "Reed Stiffness",
         juce::NormalisableRange<float>(0.f, 1.f, 0.01f), 0.65f));
     params.add(std::make_unique<juce::AudioParameterFloat>("boreDiameter",   "Bore Diameter (mm)",
@@ -323,7 +323,7 @@ void KhaenAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     silenceVoices();
     resetEffects();
 
-    // No added latency — direct physical model output
+    // No added latency: neither the synthesis nor the limiter looks ahead
     setLatencySamples(0);
 }
 

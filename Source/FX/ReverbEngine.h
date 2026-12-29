@@ -6,18 +6,18 @@
 
 //==============================================================================
 /**
- * ReverbEngine — Authentic Acoustic Space Reverb with Laos Location Presets
+ * ReverbEngine — Algorithmic stereo reverb with presets inspired by places in Laos
  *
- * Implements a high-density modulated 8-comb stereo diffuser network with
- * early reflection taps, all-pass spatializers, frequency-dependent damping,
- * and stereo width spread.
+ * Four modulated comb filters per side with high-frequency damping, then two all-pass
+ * diffusers per side and a stereo width control. The presets only set the five knobs:
+ * they are not measurements or impulse responses of the real places.
  *
- * Includes 5 Laos Location Presets:
- *  0: Wat Phu (Ancient Temple)      — Champasak sandstone temple, RT60 ~2.8s
- *  1: Luang Prabang Sanctuary       — Historic teakwood meditation hall, RT60 ~1.8s
- *  2: Tham Kong Lor (Giant Cave)    — Subterranean limestone river cavern, RT60 ~5.5s
- *  3: That Luang Pavilion           — Golden stupa open ceremonial courtyard, RT60 ~1.4s
- *  4: Mekong River Grotto           — High river alcove with mist & lush diffusion, RT60 ~3.2s
+ * Presets:
+ *  0: Wat Phu (Ancient Temple)      — Champasak sandstone temple
+ *  1: Luang Prabang Sanctuary       — Historic teakwood meditation hall
+ *  2: Tham Kong Lor (Giant Cave)    — Subterranean limestone river cavern, the longest tail
+ *  3: That Luang Pavilion           — Golden stupa open ceremonial courtyard, the shortest tail
+ *  4: Mekong River Grotto           — High river alcove
  */
 class ReverbEngine
 {

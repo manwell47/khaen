@@ -3,8 +3,8 @@
 :: Double-click to open
 
 echo.
-echo  Khaen Physical Model Synthesizer - Standalone
-echo  =============================================
+echo  Khaen Free Reed Synthesizer - Standalone
+echo  ========================================
 echo.
 
 :: One build folder per CMake preset; use the first one that has been built

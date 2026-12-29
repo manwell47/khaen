@@ -12,7 +12,7 @@
  *  - Continuous phase-locked dual-tap crossfading pitch modulation
  *  - 4-point Hermite cubic interpolation for silky clean pitch shifting
  *  - Raised-cosine (Hann) complementary windowing with constant unity gain (W1 + W2 = 1.0)
- *  - Shift range: [-12..+12] semitones
+ *  - Shift range: [-24..+24] semitones
  *  - Fine detune: [-50..+50] cents
  *  - Stereo spread (subtle anti-phase detune for wide, warm stereo widening)
  *  - Dedicated Bypass mode with clean dry pass-through

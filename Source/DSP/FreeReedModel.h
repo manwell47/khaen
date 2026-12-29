@@ -90,7 +90,7 @@ public:
     void prepare (double sampleRate, int blockSize);
     void reset();
 
-    /** Set physical model parameters */
+    /** Sets the reed, pipe and breath parameters */
     void setParameters (const Parameters& p);
 
     /** Set pitch (MIDI note number, supports fractional for MPE pitch bend) */
