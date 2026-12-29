@@ -165,16 +165,30 @@ Khaen is compiled natively across three major formats: **Standalone**, **VST3**,
 
 ### Windows Build
 
+`build.ps1` picks the newest installed Visual Studio (2026 or 2022) that your CMake supports:
+
 ```powershell
-# Standard Release build:
-cmake -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release --parallel
+.\build.ps1          # Release build
+.\build.ps1 -Test    # Release build, then run the test suite
 ```
 
-Build outputs:
-- **VST3**: `build\Khaen_artefacts\Release\VST3\Khaen.vst3`
-- **Standalone**: `build\Khaen_artefacts\Release\Standalone\Khaen.exe`
-- **Tests**: `build\KhaenDspTest_artefacts\Release\KhaenDspTest.exe`
+Or use the presets in `CMakePresets.json` directly (`vs2026` needs CMake 4.2+; `vs2022` and
+`ninja-msvc` are also available):
+
+```powershell
+cmake --preset vs2022
+cmake --build --preset vs2022-release --parallel
+ctest --preset vs2022-release
+```
+
+Build outputs, inside `build\<preset>\`:
+- **VST3**: `Khaen_artefacts\Release\VST3\Khaen.vst3`
+- **Standalone**: `Khaen_artefacts\Release\Standalone\Khaen.exe`
+- **Tests**: `KhaenDspTest_artefacts\Release\KhaenDspTest.exe`
+
+Release builds link the MSVC runtime statically, so they do not need the Visual C++
+Redistributable. The tests write their PNG and WAV files to `khaen_tests` in the system
+temporary folder.
 
 ### CPU Compatibility (read before publishing a build)
 
@@ -186,7 +200,7 @@ Release binaries target the plain x86-64 baseline (SSE2). Do **not** enable
 # (Intel pre-Haswell, AMD pre-Excavator, many Atom / Celeron / Pentium parts)
 # the host dies with STATUS_ILLEGAL_INSTRUCTION (0xC000001D) the first time a
 # note is played, while the editor itself still opens normally.
-cmake -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release -DKHAEN_NATIVE_OPT=ON
+cmake --preset vs2022 -DKHAEN_NATIVE_OPT=ON
 ```
 
 ---
@@ -196,6 +210,7 @@ cmake -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release -DKH
 ```
 Khaen/
 ├── CMakeLists.txt              # JUCE 8 build configuration with embedded BinaryData
+├── CMakePresets.json           # Visual Studio 2022 / 2026 and Ninja presets
 ├── Khaen_v1.0.1_Windows.zip    # Pre-compiled executable & VST3 package (Release v1.0.1)
 ├── README.md                   # Complete documentation & parameter manual
 ├── CHANGELOG.md                # Version history and release notes

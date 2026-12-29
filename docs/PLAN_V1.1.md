@@ -4,14 +4,19 @@
 
 ## Fase 0: Higiene, Build y Tests
 - [x] Crear rama `refactor/v1.1-audit-remediation` y estructura `CLAUDE.md` + `.claude/rules/`
-- [ ] Eliminar copias obsoletas (`CustomKnob`, `WaveVisualizer`, `MidiLed`) e imágenes duplicadas
-- [ ] Migrar build a `CMakePresets.json` (VS 2022/2026) + runtime estático MSVC en Release
-- [ ] Mover todas las salidas PNG/WAV de tests a `std::filesystem::temp_directory_path() / "khaen_tests"`
-- [ ] Corregir `getNumPrograms()` para exponer los 10 presets y exigir `RMS > -60 dBFS` + `std::isfinite` en Test 14
+- [x] Eliminar copias obsoletas (`CustomKnob`, `WaveVisualizer`, `MidiLed`) e imágenes duplicadas
+- [x] Migrar build a `CMakePresets.json` (VS 2022/2026) + runtime estático MSVC en Release
+- [x] Mover todas las salidas PNG/WAV de tests a `std::filesystem::temp_directory_path() / "khaen_tests"`
+- [x] Corregir `getNumPrograms()` para exponer los 10 presets y exigir `RMS > -60 dBFS` + `std::isfinite` en Test 14
+
+> **Estado al cerrar la Fase 0:** la suite termina en rojo (código de salida 1) por un único fallo conocido, el Test 14c.
+> - 14a (10 programas expuestos al host): en verde.
+> - 14b (instancia nueva por render, 10 presets × 24 configuraciones): 240/240 con señal finita y audible.
+> - 14c (la misma instancia, con `prepareToPlay()` repetido): 234/240 renders en silencio. Reproduce el bug de pérdida de voces de la Fase 1. Cada `prepareToPlay()` con 3 notas sonando pierde 3 de las 16 voces, así que la instancia queda muda a partir del 7.º render. No se ha corregido aquí a propósito.
 
 ## Fase 1: Estabilidad Crítica y Real-Time (P0)
 - [ ] Fix notas colgadas tras keyswitch en release + All Notes Off / All Sound Off (`FreeReedModel.cpp:368`)
-- [ ] Fix pérdida de voces tras reinicios de `prepareToPlay` (`KhaenVoice.cpp:113`)
+- [ ] Fix pérdida de voces tras reinicios de `prepareToPlay` (`KhaenVoice.cpp:113`) — test en rojo ya disponible: 14c
 - [ ] Activar robo de voces con fade-out suave de 3–5 ms (nota 17+)
 - [ ] Eliminar variables `static` de respiración para aislar instancias (`FreeReedModel.h:192`)
 - [ ] Eliminar asignaciones dinámicas en MIDI y bloqueos en MIDI Learn en el hilo de audio

@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.22)
-project(Khaen VERSION 1.0.1 LANGUAGES CXX)
+
+# Link the MSVC runtime statically in every distributable configuration, so the
+# plugin does not need the Visual C++ Redistributable on the target machine.
+# Must be set before any target (JUCE included) is created. Ignored by other compilers.
+if(NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "$<IF:$<CONFIG:Debug>,MultiThreadedDebugDLL,MultiThreaded>")
+endif()
+
+project(Khaen VERSION 1.0.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -112,7 +120,8 @@ option(KHAEN_NATIVE_OPT
     "Generate host-CPU-specific code (AVX2 / -march=native). Local builds only, NEVER for release." OFF)
 
 if(MSVC)
-    target_compile_options(Khaen PRIVATE /O2 /Oi /Ot /fp:fast)
+    # Not in Debug: with Ninja, /O2 clashes with the default /RTC1 (error D8016)
+    target_compile_options(Khaen PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/O2;/Oi;/Ot>" /fp:fast)
     if(KHAEN_NATIVE_OPT)
         target_compile_options(Khaen PRIVATE /arch:AVX2)
         message(STATUS "   WARNING: KHAEN_NATIVE_OPT=ON -> /arch:AVX2 (runs only on AVX2 CPUs)")
@@ -208,10 +217,14 @@ target_link_libraries(KhaenDspTest PRIVATE
     juce::juce_gui_extra
 )
 
+enable_testing()
+add_test(NAME KhaenDspTest COMMAND KhaenDspTest)
+set_tests_properties(KhaenDspTest PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+
 # ─── Build summary ────────────────────────────────────────────────────────────
 message(STATUS "")
 message(STATUS "🎋 Khaen VST3 ${PROJECT_VERSION} — Build Configuration")
-message(STATUS "   Build Type : ${CMAKE_BUILD_TYPE}")
+message(STATUS "   Generator  : ${CMAKE_GENERATOR}")
 message(STATUS "   C++ Std    : ${CMAKE_CXX_STANDARD}")
 message(STATUS "   Formats    : VST3, AU (macOS), Standalone")
 message(STATUS "")

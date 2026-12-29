@@ -5,6 +5,90 @@
 #include <vector>
 #include <cmath>
 #include <cassert>
+#include <algorithm>
+#include <filesystem>
+#include <memory>
+
+namespace
+{
+    /** Every file produced by this suite lives here, never inside the repository. */
+    juce::File getTestOutputDir()
+    {
+        const auto dir = std::filesystem::temp_directory_path() / "khaen_tests";
+        std::filesystem::create_directories(dir);
+        return juce::File(juce::String::fromUTF8(dir.u8string().c_str()));
+    }
+
+    bool savePng(const juce::Image& img, const juce::String& filename)
+    {
+        const auto file = getTestOutputDir().getChildFile(filename);
+        file.deleteFile();
+
+        juce::FileOutputStream stream(file);
+        juce::PNGImageFormat png;
+        const bool ok = stream.openedOk() && png.writeImageToStream(img, stream);
+
+        std::cout << (ok ? "Saved: " : "[FAIL] could not write: ") << file.getFullPathName() << std::endl;
+        return ok;
+    }
+
+    constexpr float kMinAudibleDb = -60.0f;
+
+    struct ChordRender
+    {
+        bool  finite     = true;
+        float rmsDb      = -200.0f; // quietest channel, over the whole render
+        double maxBlockMs = 0.0;
+
+        bool audible() const { return rmsDb > kMinAudibleDb; }
+        bool hung()    const { return maxBlockMs > 2000.0; }
+        bool passed()  const { return finite && audible() && ! hung(); }
+    };
+
+    /** Loads a preset, prepares the processor and renders 250 ms of a held C3-G3-C4 chord. */
+    ChordRender renderPresetChord(KhaenAudioProcessor& proc, int preset, double sampleRate, int blockSize, int numChannels)
+    {
+        proc.setCurrentProgram(preset);
+        proc.prepareToPlay(sampleRate, blockSize);
+
+        juce::MidiBuffer midi;
+        for (int note : { 48, 55, 60 })
+            midi.addEvent(juce::MidiMessage::noteOn(1, note, (juce::uint8)100), 0);
+
+        const int numBlocks = std::max(10, static_cast<int>(std::ceil(0.25 * sampleRate / blockSize)));
+        std::vector<double> sumSquares(static_cast<size_t>(numChannels), 0.0);
+        juce::AudioBuffer<float> buffer(numChannels, blockSize);
+        ChordRender result;
+
+        for (int blk = 0; blk < numBlocks; ++blk)
+        {
+            buffer.clear();
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            proc.processBlock(buffer, midi);
+            result.maxBlockMs = std::max(result.maxBlockMs, juce::Time::getMillisecondCounterHiRes() - t0);
+            midi.clear();
+
+            for (int ch = 0; ch < numChannels; ++ch)
+            {
+                const float* d = buffer.getReadPointer(ch);
+                for (int i = 0; i < blockSize; ++i)
+                {
+                    if (! std::isfinite(d[i]))
+                        result.finite = false;
+                    sumSquares[static_cast<size_t>(ch)] += static_cast<double>(d[i]) * d[i];
+                }
+            }
+        }
+
+        if (result.finite)
+        {
+            const double quietest = *std::min_element(sumSquares.begin(), sumSquares.end());
+            const double rms = std::sqrt(quietest / (static_cast<double>(numBlocks) * blockSize));
+            result.rmsDb = static_cast<float>(juce::Decibels::gainToDecibels(rms, -200.0));
+        }
+        return result;
+    }
+}
 
 int main()
 {
@@ -735,82 +819,96 @@ int main()
     std::cout << "  3D Waterfall Depth History Slices Available: [PASS]" << std::endl;
 
     //==========================================================================
-    // Test 14: Host configuration robustness
+    // Test 14: Factory programs and host configuration robustness
     // Real hosts call prepareToPlay() with very different sample rates, block
-    // sizes and channel counts (mono tracks included) and only start rendering
-    // when the first note arrives. Sweep those combinations over every preset
-    // and flag non-finite output or a block that never returns (hang).
+    // sizes and channel counts (mono tracks included), often several times on the
+    // same instance. Sweep those combinations over every factory preset and flag
+    // non-finite output, a block that never returns (hang) or silence.
     //==========================================================================
-    std::cout << "\n--- Host Configuration Robustness (44.1-192 kHz, blocks 64-2048, mono/stereo) ---" << std::endl;
-    bool hostConfigPass = true;
+    std::cout << "\n--- Test 14a: Factory Programs Exposed to the Host ---" << std::endl;
+    bool programsPass = true;
     {
-        const double sampleRates[]   = { 44100.0, 48000.0, 96000.0, 192000.0 };
-        const int    blockSizes[]    = { 64, 512, 2048 };
-        const int    channelCounts[] = { 1, 2 };
-        const int    numPresets      = processor.getNumPrograms();
+        KhaenAudioProcessor proc;
+        const auto presetNames = proc.getPresetManager().getPresetNames();
+        const int numPrograms = proc.getNumPrograms();
 
-        auto allSamplesFinite = [](const juce::AudioBuffer<float>& buf)
+        std::cout << "  getNumPrograms(): " << numPrograms << " (expect 10)" << std::endl;
+        programsPass = (numPrograms == 10 && presetNames.size() == numPrograms && proc.getCurrentProgram() == 0);
+
+        for (int i = 0; i < numPrograms; ++i)
         {
-            for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+            proc.setCurrentProgram(i);
+            const float bore = *proc.getAPVTS().getRawParameterValue("boreDiameter");
+            const float expectedBore = proc.getPresetManager().getPreset(i).physParams.boreDiameterMm;
+
+            const bool ok = proc.getCurrentProgram() == i
+                         && proc.getProgramName(i).isNotEmpty()
+                         && proc.getProgramName(i) == presetNames[i]
+                         && std::abs(bore - expectedBore) < 0.11f;
+            if (! ok)
             {
-                const float* d = buf.getReadPointer(ch);
-                for (int i = 0; i < buf.getNumSamples(); ++i)
-                    if (! std::isfinite(d[i]))
-                        return false;
-            }
-            return true;
-        };
-
-        for (double sr : sampleRates)
-        {
-            for (int bs : blockSizes)
-            {
-                for (int numCh : channelCounts)
-                {
-                    for (int preset = 0; preset < numPresets && hostConfigPass; ++preset)
-                    {
-                        processor.loadPreset(preset);
-                        processor.prepareToPlay(sr, bs);
-
-                        juce::MidiBuffer configMidi;
-                        configMidi.addEvent(juce::MidiMessage::noteOn(1, 48, (juce::uint8)100), 0);
-                        configMidi.addEvent(juce::MidiMessage::noteOn(1, 55, (juce::uint8)100), 0);
-                        configMidi.addEvent(juce::MidiMessage::noteOn(1, 60, (juce::uint8)100), 0);
-
-                        for (int blk = 0; blk < 10 && hostConfigPass; ++blk)
-                        {
-                            juce::AudioBuffer<float> configBuf(numCh, bs);
-                            configBuf.clear();
-
-                            const double t0 = juce::Time::getMillisecondCounterHiRes();
-                            processor.processBlock(configBuf, configMidi);
-                            const double elapsedMs = juce::Time::getMillisecondCounterHiRes() - t0;
-                            configMidi.clear();
-
-                            if (! allSamplesFinite(configBuf))
-                            {
-                                std::cout << "  [FAIL] non-finite output | sr=" << sr << " block=" << bs
-                                          << " ch=" << numCh << " preset=" << preset << std::endl;
-                                hostConfigPass = false;
-                            }
-                            else if (elapsedMs > 2000.0)
-                            {
-                                std::cout << "  [FAIL] block took " << elapsedMs << " ms (possible hang) | sr=" << sr
-                                          << " block=" << bs << " ch=" << numCh << " preset=" << preset << std::endl;
-                                hostConfigPass = false;
-                            }
-                        }
-                    }
-                }
+                std::cout << "  [FAIL] program " << i << " '" << proc.getProgramName(i) << "' not selected correctly" << std::endl;
+                programsPass = false;
             }
         }
 
-        std::cout << "  44.1-192 kHz / blocks 64-2048 / mono+stereo / all presets: "
-                  << (hostConfigPass ? "[PASS]" : "[FAIL]") << std::endl;
+        // Out-of-range requests must not change the current program
+        const int before = proc.getCurrentProgram();
+        proc.setCurrentProgram(-1);
+        proc.setCurrentProgram(numPrograms);
+        programsPass = programsPass && proc.getCurrentProgram() == before
+                    && proc.getProgramName(-1).isEmpty() && proc.getProgramName(numPrograms).isEmpty();
 
-        processor.loadPreset(0);
-        processor.prepareToPlay(44100.0, 512);
+        std::cout << "  Factory programs: " << (programsPass ? "[PASS]" : "[FAIL]") << std::endl;
     }
+
+    std::cout << "\n--- Test 14b/14c: Host Configuration Robustness (44.1-192 kHz, blocks 64-2048, mono/stereo) ---" << std::endl;
+    auto sweepHostConfigs = [](bool reuseInstance)
+    {
+        int numRenders = 0, numNonFinite = 0, numHung = 0, numSilent = 0;
+        float quietestDb = 200.0f;
+
+        auto sharedProc = std::make_unique<KhaenAudioProcessor>();
+
+        for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 })
+            for (int bs : { 64, 512, 2048 })
+                for (int numCh : { 1, 2 })
+                    for (int preset = 0; preset < sharedProc->getNumPrograms(); ++preset)
+                    {
+                        std::unique_ptr<KhaenAudioProcessor> freshProc;
+                        if (! reuseInstance)
+                            freshProc = std::make_unique<KhaenAudioProcessor>();
+
+                        const auto r = renderPresetChord(reuseInstance ? *sharedProc : *freshProc, preset, sr, bs, numCh);
+                        ++numRenders;
+                        numNonFinite += r.finite ? 0 : 1;
+                        numHung      += r.hung() ? 1 : 0;
+                        numSilent    += r.audible() ? 0 : 1;
+                        quietestDb    = std::min(quietestDb, r.rmsDb);
+
+                        if (! r.passed() && numNonFinite + numHung + numSilent <= 3)
+                            std::cout << "  [FAIL] render #" << numRenders << " preset=" << preset << " sr=" << sr
+                                      << " block=" << bs << " ch=" << numCh << " | finite=" << (r.finite ? "yes" : "no")
+                                      << " rms=" << r.rmsDb << " dBFS maxBlock=" << r.maxBlockMs << " ms" << std::endl;
+                    }
+
+        const bool pass = numRenders > 0 && numNonFinite == 0 && numHung == 0 && numSilent == 0;
+        std::cout << "  " << (reuseInstance ? "14c same instance re-prepared: " : "14b fresh instance per render: ")
+                  << numRenders << " renders | silent (<= " << kMinAudibleDb << " dBFS): " << numSilent
+                  << " | non-finite: " << numNonFinite << " | hung: " << numHung
+                  << " | quietest: " << quietestDb << " dBFS " << (pass ? "[PASS]" : "[FAIL]") << std::endl;
+        return pass;
+    };
+
+    const bool freshConfigPass = sweepHostConfigs(false);
+
+    // KNOWN FAILURE until Phase 1 of docs/PLAN_V1.1.md: a voice that is still sounding when
+    // prepareToPlay() runs is never returned to the synthesiser, so a reused instance goes silent.
+    const bool reusedConfigPass = sweepHostConfigs(true);
+    if (! reusedConfigPass)
+        std::cout << "  -> 14c: known Phase 1 bug, voices lost across prepareToPlay() (KhaenVoice.cpp, renderNextBlock)" << std::endl;
+
+    const bool hostConfigPass = programsPass && freshConfigPass && reusedConfigPass;
 
     bool allTestsPass = pitchRangePass && tuningPass && midiFired && chordPass && delayPass 
                         && nonZeroVisSamples > 0 && releasedRms < 0.005f && bypassPass && breathPass && bassSuctionPass 
@@ -818,9 +916,15 @@ int main()
                         && hostConfigPass;
 
     if (allTestsPass)
+        std::cout << "\n>>> ALL AUDIO, TAPE DELAY, BYPASS, BREATH & MIDI CC TESTS PASSED! <<<" << std::endl;
+    else
+        std::cout << "\n>>> SOME TESTS FAILED (see [FAIL] above) <<<" << std::endl;
+
+    // Snapshots and the demo render are always produced, so they can be inspected on failure too
+    bool artifactsPass = true;
     {
-        std::cout << "\n>>> ALL AUDIO, TAPE DELAY, BYPASS, BREATH & MIDI CC TESTS PASSED! Generating UI snapshots with active signal... <<<" << std::endl;
-        
+        std::cout << "\n--- Generating UI snapshots with active signal in " << getTestOutputDir().getFullPathName() << " ---" << std::endl;
+
         processor.loadPreset(0); // Classic Khaen
         processor.prepareToPlay(44100.0, 512);
 
@@ -849,7 +953,7 @@ int main()
             khaenEditor->getWaveVisualizer().setDisplayBuffer(activeAudioBuf.getReadPointer(0), 512, std::max(outputRms * 1.6f, 0.72f));
             khaenEditor->getMidiLed().setBrightness(1.0f);
             
-            auto saveSnapshot = [&](int tabIdx, const juce::String& repoFilename, const juce::String& brainFilename)
+            auto saveSnapshot = [&](int tabIdx, const juce::String& filename)
             {
                 khaenEditor->switchTab(tabIdx);
 
@@ -870,50 +974,35 @@ int main()
                     khaenEditor->paintEntireComponent(g, true);
                 }
 
-                auto writePng = [&](const juce::File& f)
-                {
-                    f.getParentDirectory().createDirectory();
-                    if (f.existsAsFile()) f.deleteFile();
-                    juce::FileOutputStream stream(f);
-                    if (stream.openedOk())
-                    {
-                        juce::PNGImageFormat png;
-                        png.writeImageToStream(img, stream);
-                        stream.flush();
-                        std::cout << "Saved: " << f.getFullPathName() << std::endl;
-                    }
-                };
-
-                writePng(juce::File("c:/APPs/Khaen/" + repoFilename));
-                writePng(juce::File("C:/Users/manua/.gemini/antigravity-ide/brain/35c315d2-dcab-4834-810b-127c646f1f04/" + brainFilename));
+                artifactsPass = savePng(img, filename) && artifactsPass;
             };
 
             // Save FX tabs
-            saveSnapshot(0, "khaen_vst_delay.png",        "media_ui_delay_tab.png");
-            saveSnapshot(1, "khaen_vst_harmonizer.png",   "media_ui_harm_tab.png");
-            saveSnapshot(2, "khaen_vst_crystallizer.png", "media_ui_crystal_tab.png");
-            saveSnapshot(3, "khaen_vst_reverb.png",       "media_ui_reverb_tab.png");
+            saveSnapshot(0, "khaen_vst_delay.png");
+            saveSnapshot(1, "khaen_vst_harmonizer.png");
+            saveSnapshot(2, "khaen_vst_crystallizer.png");
+            saveSnapshot(3, "khaen_vst_reverb.png");
 
             // Save all 4 Visualizer Modes
             khaenEditor->switchTab(0);
             
             // Mode 1: 2D Modal Waterfall
             khaenEditor->getWaveVisualizer().setVisualMode(WaveVisualizer::VisualMode::Modal2D);
-            saveSnapshot(0, "khaen_vst_2d_modal.png", "media_ui_2d_modal.png");
-            saveSnapshot(0, "khaen_vst_3d_modal.png", "media_ui_3d_modal.png");
-            saveSnapshot(0, "khaen_vst_gui.png",      "media_ui_gui_main.png");
+            saveSnapshot(0, "khaen_vst_2d_modal.png");
+            saveSnapshot(0, "khaen_vst_3d_modal.png");
+            saveSnapshot(0, "khaen_vst_gui.png");
 
             // Mode 2: Aurora RTA
             khaenEditor->getWaveVisualizer().setVisualMode(WaveVisualizer::VisualMode::AuroraRTA);
-            saveSnapshot(0, "khaen_vst_aurora_rta.png", "media_ui_aurora_rta.png");
+            saveSnapshot(0, "khaen_vst_aurora_rta.png");
 
             // Mode 3: Aero-Vectorial Mode
             khaenEditor->getWaveVisualizer().setVisualMode(WaveVisualizer::VisualMode::AeroVectorial);
-            saveSnapshot(0, "khaen_vst_aero_vectorial.png", "media_ui_aero_vectorial.png");
+            saveSnapshot(0, "khaen_vst_aero_vectorial.png");
 
             // Mode 4: Reed Matrix Mode
             khaenEditor->getWaveVisualizer().setVisualMode(WaveVisualizer::VisualMode::ReedMatrix);
-            saveSnapshot(0, "khaen_vst_reed_matrix.png", "media_ui_reed_matrix.png");
+            saveSnapshot(0, "khaen_vst_reed_matrix.png");
 
             // Restore default mode
             khaenEditor->getWaveVisualizer().setVisualMode(WaveVisualizer::VisualMode::Modal2D);
@@ -926,19 +1015,7 @@ int main()
                     juce::Graphics g(img);
                     khaenEditor->paintEntireComponent(g, true);
                 }
-                auto writePng = [&](const juce::File& f)
-                {
-                    if (f.existsAsFile()) f.deleteFile();
-                    juce::FileOutputStream stream(f);
-                    if (stream.openedOk())
-                    {
-                        juce::PNGImageFormat png;
-                        png.writeImageToStream(img, stream);
-                        std::cout << "Saved: " << f.getFullPathName() << std::endl;
-                    }
-                };
-                writePng(juce::File("c:/APPs/Khaen/khaen_vst_midimap.png"));
-                writePng(juce::File("C:/Users/manua/.gemini/antigravity-ide/brain/35c315d2-dcab-4834-810b-127c646f1f04/media_ui_midimap.png"));
+                artifactsPass = savePng(img, "khaen_vst_midimap.png") && artifactsPass;
             }
             khaenEditor->toggleMidiMappingDialog(); // close overlay
 
@@ -950,19 +1027,7 @@ int main()
                     juce::Graphics g(img);
                     khaenEditor->paintEntireComponent(g, true);
                 }
-                auto writePng = [&](const juce::File& f)
-                {
-                    if (f.existsAsFile()) f.deleteFile();
-                    juce::FileOutputStream stream(f);
-                    if (stream.openedOk())
-                    {
-                        juce::PNGImageFormat png;
-                        png.writeImageToStream(img, stream);
-                        std::cout << "Saved: " << f.getFullPathName() << std::endl;
-                    }
-                };
-                writePng(juce::File("c:/APPs/Khaen/khaen_vst_help.png"));
-                writePng(juce::File("C:/Users/manua/.gemini/antigravity-ide/brain/35c315d2-dcab-4834-810b-127c646f1f04/media_ui_help.png"));
+                artifactsPass = savePng(img, "khaen_vst_help.png") && artifactsPass;
             }
             khaenEditor->toggleHelpDialog(); // close overlay
         }
@@ -1052,8 +1117,9 @@ int main()
                 currentSample += samplesThisBlock;
             }
 
-            juce::File wavFile("c:/APPs/Khaen/khaen_video_09_27_imitation.wav");
-            if (wavFile.existsAsFile()) wavFile.deleteFile();
+            const auto wavFile = getTestOutputDir().getChildFile("khaen_video_09_27_imitation.wav");
+            wavFile.deleteFile();
+            bool wavWritten = false;
 
             std::unique_ptr<juce::FileOutputStream> wavStream(wavFile.createOutputStream());
             if (wavStream != nullptr)
@@ -1064,18 +1130,22 @@ int main()
                 if (writer != nullptr)
                 {
                     wavStream.release();
-                    writer->writeFromAudioSampleBuffer(renderBuffer, 0, totalSamples);
+                    wavWritten = writer->writeFromAudioSampleBuffer(renderBuffer, 0, totalSamples);
                     std::cout << "  Rendered video imitation audio: " << wavFile.getFullPathName() << std::endl;
                 }
             }
+            artifactsPass = wavWritten && artifactsPass;
         }
+    }
 
+    if (allTestsPass && artifactsPass)
+    {
         std::cout << "\n>>> ALL VERIFICATION TESTS COMPLETED SUCCESSFULLY! <<<" << std::endl;
         return 0;
     }
     else
     {
-        std::cerr << "\n>>> TEST FAILED! <<<" << std::endl;
+        std::cerr << "\n>>> TEST FAILED!" << (artifactsPass ? "" : " (could not write test artifacts)") << " <<<" << std::endl;
         return 1;
     }
 }

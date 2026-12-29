@@ -7,13 +7,15 @@ echo  Khaen Physical Model Synthesizer - Standalone
 echo  =============================================
 echo.
 
-set EXE_PATH="%~dp0build\Khaen_artefacts\Release\Standalone\Khaen.exe"
-
-if exist %EXE_PATH% (
-    echo Launching Khaen Standalone...
-    start "" %EXE_PATH%
-) else (
-    echo [ERROR] Standalone executable not found.
-    echo Please compile the project first by running build.bat or .\build.ps1
-    pause
+:: One build folder per CMake preset; use the first one that has been built
+for %%P in (vs2026 vs2022 ninja-msvc) do (
+    if exist "%~dp0build\%%P\Khaen_artefacts\Release\Standalone\Khaen.exe" (
+        echo Launching Khaen Standalone from build\%%P ...
+        start "" "%~dp0build\%%P\Khaen_artefacts\Release\Standalone\Khaen.exe"
+        exit /b 0
+    )
 )
+
+echo [ERROR] Standalone executable not found.
+echo Please compile the project first by running build.bat or .\build.ps1
+pause

@@ -665,6 +665,21 @@ bool KhaenAudioProcessor::hasMidiActivity() const noexcept
 void KhaenAudioProcessor::loadPreset (int index)
 {
     m_presetManager.loadPreset(index, m_apvts);
+
+    // Keep the host's program selector in step with presets chosen from the editor
+    updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
+}
+
+void KhaenAudioProcessor::setCurrentProgram (int index)
+{
+    if (juce::isPositiveAndBelow(index, getNumPrograms()))
+        loadPreset(index);
+}
+
+const juce::String KhaenAudioProcessor::getProgramName (int index)
+{
+    return juce::isPositiveAndBelow(index, getNumPrograms()) ? m_presetManager.getPreset(index).name
+                                                             : juce::String();
 }
 
 //==============================================================================

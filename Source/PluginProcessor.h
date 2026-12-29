@@ -58,10 +58,11 @@ public:
     bool   supportsMPE()   const override { return true; }
 
     //==========================================================================
-    int  getNumPrograms()   override { return 1; }
-    int  getCurrentProgram() override { return 0; }
-    void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
+    // Host programs map one-to-one to the factory presets in PresetManager
+    int  getNumPrograms()   override { return m_presetManager.getNumPresets(); }
+    int  getCurrentProgram() override { return m_presetManager.getCurrentPresetIndex(); }
+    void setCurrentProgram (int index) override;
+    const juce::String getProgramName (int index) override;
     void changeProgramName (int, const juce::String&) override {}
 
     //==========================================================================
