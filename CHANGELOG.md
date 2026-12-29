@@ -29,6 +29,7 @@ pitch bend range have changed.
 - Two instances no longer affect each other's breathing.
 - Opening the editor no longer changes the reverb, and reverb presets work with the editor closed.
 - The active preset is saved and restored with the project.
+- Switches such as the effect bypasses always report on or off to the host, also after reopening a project.
 - No memory allocation or locks in audio and MIDI processing, MIDI Learn included.
 - Low velocities are now soft: velocity 1 used to play almost as loud as 100.
 - Breath Speed, Lip Damping, Bore Reflection, the Resonance macro and the delay's HF Damping and

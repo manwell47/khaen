@@ -74,12 +74,14 @@
 - [x] Reescribir `README.md` describiendo el motor real (aditivo + formantes), actualizar capturas y corregir **ແຄນ**
 - [x] Alinear `LICENSE` y avisos de distribución con JUCE 8 (AGPLv3)
 - [x] Compilar la Release 1.1.0 sin dependencia de Visual C++ Redistributable, con suite completa y benchmark aislado en verde
-- [ ] Validar con `pluginval` nivel 8+ sin errores ni warnings en hilo de audio
+- [x] Validar con `pluginval` nivel 8+ sin errores ni warnings en hilo de audio
 - [ ] Pruebas manuales en Cubase (3 instancias, 48/96 kHz, automatización, guardar/reabrir, render offline, escucha crítica)
 
-> **Estado de la Fase 4:** hecha la parte automatizable, salvo `pluginval`. Suite completa: 40/40 en verde.
+> **Estado de la Fase 4:** hecha toda la parte automatizable. Suite completa: 40/40 en verde.
 >
-> - **Pendiente:** `pluginval` (no está instalado en el equipo; el comando está en el `README.md`) y las pruebas manuales en Cubase.
+> - **Pendiente:** solo las pruebas manuales en Cubase.
+> - `pluginval` 1.0.4: niveles 8 y 10 superados, con dos semillas cada uno. Omite el validador VST3 de Steinberg, que va aparte y no está configurado.
+> - La primera pasada encontró un fallo: los 7 interruptores (bypass, Sync, Ping-Pong, Freeze) conservaban valores intermedios del host, como 0.83, al restaurar un proyecto. Corregido con `SwitchParameter` y vigilado por el Test 19d.
 > - Licencia: GNU AGPL-3.0, con los avisos de JUCE, sus librerías internas y las fuentes Noto en `THIRD_PARTY_LICENSES.md`.
 > - Versión 1.1.0. JUCE no rehacía el recurso de versión de Windows en una carpeta de build ya existente, y los binarios seguían declarando 1.0.1. Corregido en `CMakeLists.txt` y vigilado por el test `Khaen.version`.
 > - CPU final con 16 voces, en % de un núcleo (`KhaenDspTest benchmark`, ejecutado solo): motor 3.32 a 48 kHz y 6.66 a 96 kHz; plugin con todos los efectos (Breath of Laos) 4.64 y 9.28.

@@ -375,6 +375,34 @@ namespace
         bool pass = report("19a the preset index and name survive save and reload", restored);
         pass &= report("19b edits made on top of the preset survive too", edited);
         pass &= report("19c the editor shows the restored preset", shown);
+
+        // Hosts may send any value from 0 to 1, also to a switch: restoring must bring back exactly what was reported
+        juce::StringArray notRestored;
+        for (const float saved : { 0.f, 0.3f, 0.6f, 1.f })
+        {
+            KhaenAudioProcessor p;
+            for (auto* param : p.getParameters())
+                param->setValueNotifyingHost(saved);
+            p.getMidiCCManager().applyPendingChanges();
+            juce::MemoryBlock state;
+            p.getStateInformation(state);
+            const auto before = parameterSnapshot(p);
+
+            for (const float changed : { 0.17f, 0.49f, 0.51f, 0.67f, 0.83f })
+            {
+                for (auto* param : p.getParameters())
+                    param->setValueNotifyingHost(changed);
+                p.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+                p.getMidiCCManager().applyPendingChanges();
+
+                const auto after = parameterSnapshot(p);
+                for (size_t i = 0; i < after.size(); ++i)
+                    if (std::abs(after[i] - before[i]) > 0.001f)
+                        notRestored.addIfNotAlreadyThere(p.getParameters()[static_cast<int>(i)]->getName(64));
+            }
+        }
+        pass &= report("19d every parameter is restored whatever value it had", notRestored.isEmpty(),
+                       notRestored.isEmpty() ? "all restored" : "not restored: " + notRestored.joinIntoString(", "));
         return pass;
     }
 

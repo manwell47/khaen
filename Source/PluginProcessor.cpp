@@ -56,6 +56,23 @@ juce::String getMusicalIntervalName (float semitones)
 }
 
 //==============================================================================
+namespace
+{
+    /**
+     * A switch that always reports 0 or 1. The JUCE class reports whatever number the host sent, such
+     * as 0.8, and keeps it when a project with the switch on is restored, because 0.8 already means "on".
+     */
+    class SwitchParameter final : public juce::AudioParameterBool
+    {
+    public:
+        using juce::AudioParameterBool::AudioParameterBool;
+
+    private:
+        float getValue() const override { return get() ? 1.f : 0.f; }
+    };
+}
+
+//==============================================================================
 APVTS::ParameterLayout KhaenAudioProcessor::createParameterLayout()
 {
     Params params;
@@ -111,15 +128,15 @@ APVTS::ParameterLayout KhaenAudioProcessor::createParameterLayout()
         juce::NormalisableRange<float>(0.f, 0.95f, 0.01f), 0.30f));
     params.add(std::make_unique<juce::AudioParameterFloat>("delayMix",      "Delay Mix",
         juce::NormalisableRange<float>(0.f, 1.f, 0.01f), 0.0f));
-    params.add(std::make_unique<juce::AudioParameterBool>("delayPingPong", "Ping-Pong", false));
+    params.add(std::make_unique<SwitchParameter>("delayPingPong", "Ping-Pong", false));
     params.add(std::make_unique<juce::AudioParameterFloat>("delayWow",      "Delay Wow",
         juce::NormalisableRange<float>(0.f, 1.f, 0.01f), 0.15f));
     params.add(std::make_unique<juce::AudioParameterFloat>("delayFlutter",  "Delay Flutter",
         juce::NormalisableRange<float>(0.f, 1.f, 0.01f), 0.08f));
     params.add(std::make_unique<juce::AudioParameterFloat>("delayHfDamp",   "HF Damping",
         juce::NormalisableRange<float>(0.f, 1.f, 0.01f), 0.65f));
-    params.add(std::make_unique<juce::AudioParameterBool>("delayBypass",    "Delay Bypass", false));
-    params.add(std::make_unique<juce::AudioParameterBool>("delaySync",      "Delay Sync to Host", false));
+    params.add(std::make_unique<SwitchParameter>("delayBypass",    "Delay Bypass", false));
+    params.add(std::make_unique<SwitchParameter>("delaySync",      "Delay Sync to Host", false));
     juce::StringArray divisions { "1/1", "1/2D", "1/2", "1/2T", "1/4D", "1/4", "1/4T", "1/8D", "1/8", "1/8T", "1/16D", "1/16", "1/16T", "1/32" };
     params.add(std::make_unique<juce::AudioParameterChoice>("delayDivision", "Delay Division", divisions, 7));
 
@@ -137,7 +154,7 @@ APVTS::ParameterLayout KhaenAudioProcessor::createParameterLayout()
         juce::NormalisableRange<float>(0.f, 1.f, 0.01f), 0.3f));
     params.add(std::make_unique<juce::AudioParameterFloat>("harmonDetune", "Detune (cents)",
         juce::NormalisableRange<float>(-50.f, 50.f, 0.5f), 0.f));
-    params.add(std::make_unique<juce::AudioParameterBool>("harmonBypass",  "Harmonizer Bypass", false));
+    params.add(std::make_unique<SwitchParameter>("harmonBypass",  "Harmonizer Bypass", false));
 
     // ── Granular Crystallizer ─────────────────────────────────────────────────
     params.add(std::make_unique<juce::AudioParameterFloat>("crystalGrainMs",  "Grain Size (ms)",
@@ -150,7 +167,7 @@ APVTS::ParameterLayout KhaenAudioProcessor::createParameterLayout()
         juce::NormalisableRange<float>(0.f, 1.f, 0.01f), 0.0f));
     juce::StringArray crystalModes { "Reverse Echo", "Pitch Feedback", "Glitched Freeze" };
     params.add(std::make_unique<juce::AudioParameterChoice>("crystalMode", "Crystal Mode", crystalModes, 0));
-    params.add(std::make_unique<juce::AudioParameterBool>("crystalFreeze", "Freeze Gate", false));
+    params.add(std::make_unique<SwitchParameter>("crystalFreeze", "Freeze Gate", false));
     params.add(std::make_unique<juce::AudioParameterFloat>("crystalLoopMs",   "Loop Size (ms)",
         ms(20.f, 500.f), 80.f));
     params.add(std::make_unique<juce::AudioParameterFloat>(
@@ -160,7 +177,7 @@ APVTS::ParameterLayout KhaenAudioProcessor::createParameterLayout()
         juce::AudioProcessorParameter::genericParameter,
         [](float val, int /*maxLen*/) { return getMusicalIntervalName(val); },
         [](const juce::String& text) { return text.getFloatValue(); }));
-    params.add(std::make_unique<juce::AudioParameterBool>("crystalBypass",    "Crystallizer Bypass", false));
+    params.add(std::make_unique<SwitchParameter>("crystalBypass",    "Crystallizer Bypass", false));
 
     // ── Reverb Engine (Laos Presets) ──────────────────────────────────────────
     params.add(std::make_unique<juce::AudioParameterFloat>("reverbSize",   "Reverb Size",
@@ -181,7 +198,7 @@ APVTS::ParameterLayout KhaenAudioProcessor::createParameterLayout()
         "Mekong River Grotto"
     };
     params.add(std::make_unique<juce::AudioParameterChoice>("reverbPreset", "Reverb Preset", laosPresets, 0));
-    params.add(std::make_unique<juce::AudioParameterBool>("reverbBypass",  "Reverb Bypass", false));
+    params.add(std::make_unique<SwitchParameter>("reverbBypass",  "Reverb Bypass", false));
 
     // ── MIDI ──────────────────────────────────────────────────────────────────
     params.add(std::make_unique<juce::AudioParameterInt>("pitchBendRange", "Pitch Bend Range (st)",
